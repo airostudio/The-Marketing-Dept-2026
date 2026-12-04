@@ -805,6 +805,7 @@ Each network needs an app registered once by you (Audema's owner). For every app
 |---|---|---|---|
 | LinkedIn | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | linkedin.com/developers → Create app → Products: "Sign In with LinkedIn using OpenID Connect" and "Share on LinkedIn" | `openid profile w_member_social` (posts as the signed-in member) |
 | Facebook Pages | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` (optional `FACEBOOK_GRAPH_VERSION`, default v21.0) | developers.facebook.com → Create app (Business) → Facebook Login for Business | `pages_show_list`, `pages_manage_posts`, `pages_read_engagement`. **Meta App Review** is required before businesses other than your app's admins/testers can connect |
+| Instagram | `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` (optional `INSTAGRAM_GRAPH_VERSION`, default v21.0) | developers.facebook.com → your app → add the **Instagram** product → "API setup with Instagram login". Copy the *Instagram* app ID and secret, which differ from the Facebook app's | `instagram_business_basic`, `instagram_business_content_publish`. The account must be a Business or Creator account (no Facebook Page needed). Meta **App Review** is required before accounts other than the app's testers can connect |
 | X | `X_CLIENT_ID`, `X_CLIENT_SECRET` | developer.x.com → Project → App → User authentication: OAuth 2.0, type "Web App" (confidential) | `tweet.read tweet.write users.read offline.access`. Posting needs an X API plan that allows writes |
 | Google Search Console | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | console.cloud.google.com → enable "Google Search Console API" → OAuth consent screen → Credentials → OAuth client ID (Web application) | `webmasters.readonly`. Google verification of the consent screen is needed before it leaves "testing" mode (100 test users) |
 
@@ -823,7 +824,9 @@ Until a network's env vars are set, its button shows "not set up yet". The older
 - **Pat's campaign.** Drafted with every check Pat's page runs, then approved in What happened. With "send it when I approve" on, it goes to the subscribed contacts with the audience tags through Pat's own send path: suppression, daily quota, compliance footer and unsubscribe link. A full daily quota carries on the next day, and nobody is emailed twice.
 - **Deck Maker.** A monthly marketing review deck built only from the business's real numbers. Lines with figures not in the data are removed. "Open in Deck Maker" turns it into the PowerPoint.
 
-**Not yet:** images on LinkedIn and X posts (they go out as text, and the business is told); Instagram and TikTok sign-in; posting to a LinkedIn Company Page (needs LinkedIn's Community Management API approval).
+**Instagram images:** Instagram only accepts a JPEG at a public web address. Nancy's images are PNG and are often stored inside the post itself. At publish time, Audema converts PNG to JPEG, hosts it on R2 (`R2_*`, with `R2_PUBLIC_BASE_URL`), and keeps that address on the post. Without R2 the post fails with "Image hosting (R2) isn't set up". Nancy's designed-template (SVG) images can't be converted, and those posts say so.
+
+**Not yet:** images on LinkedIn and X posts (they go out as text, and the business is told); TikTok sign-in; posting to a LinkedIn Company Page (needs LinkedIn's Community Management API approval).
 
 ---
 

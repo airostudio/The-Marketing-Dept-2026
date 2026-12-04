@@ -30,6 +30,7 @@ const { publishPost } = require('./publish-social-post.js');
 const notify = require('./_lib/autopilot/notify.js');
 const settings = require('./_lib/settings.js');
 const socialPublish = require('./_lib/social-publish.js');
+const socialMedia = require('./_lib/social-media.js');
 const faults = require('./_lib/autopilot/faults.js');
 const { load: loadConnection } = require('./_lib/autopilot/connections.js');
 
@@ -106,6 +107,19 @@ module.exports = withFailureReporting('api/cron-auto-publish', async function ha
     await sb(supabaseUrl, serviceKey, 'PATCH', `/social_posts?id=eq.${post.id}`, { publish_status: 'publishing' });
 
     const sb3 = (m, p, b) => sb(supabaseUrl, serviceKey, m, p, b);
+    // Instagram and TikTok only take a JPEG at a public address: convert and host the image first
+    // (once — the post then keeps the hosted address). What can't be fixed is said plainly.
+    if (/^(Instagram|TikTok)$/.test(post.platform) && post.image_url && !socialMedia.isHostedJpeg(post.image_url)) {
+      try { await socialMedia.hostedJpeg(sb3, post); }
+      catch (e) {
+        const retry = e.kind === 'transient';
+        await sb3('PATCH', `/social_posts?id=eq.${post.id}`, retry ? { publish_status: 'queued', publish_error: e.message, scheduled_at: new Date(Date.now() + 15 * 60000).toISOString() } : { publish_status: 'failed', publish_error: e.message });
+        if (!retry) await notify.postFailed(sb3, post, { success: false, status: 'failed', error: e.message });
+        summary.results.push({ id: post.id, platform: post.platform, status: retry ? 'retrying' : 'failed' });
+        if (!retry) summary.failed++;
+        continue;
+      }
+    }
     const conn = await socialPublish.findConnection(sb3, post).catch(() => null);
     const attempt = Number((post.metadata || {}).publish_attempts) || 0;
     const result = conn

@@ -315,7 +315,7 @@ async function api(handler, caller, body) { callerId = caller; const res = mkRes
   console.log('\n──── SEO Autopilot settings ────');
   r = await api(autopilotApi, OWNER, { action: 'save', agent: 'seo', intelProfileId: PROFILE, connectionId: conn.id, mode: 'earn_trust', cadence: { days: [2], hour: 9, timezone: 'Australia/Sydney' }, settings: { topics: 'Emergency plumber Sydney\n', siteUrl: 'https://example.com', neverSay: 'cheapest in town', region: 'AU', language: 'xx-nope' } });
   const ap = db.autopilots[0];
-  check('saved for the business, with the next run in its own time zone', r.statusCode === 200 && ap.intel_profile_id === PROFILE && ap.user_id === OWNER && ap.next_run_at === '2026-11-23T22:00:00.000Z');
+  check('saved for the business, with the next run in its own time zone', r.statusCode === 200 && ap.intel_profile_id === PROFILE && ap.user_id === OWNER && ap.next_run_at === schedule.nextRunAt({ days: [2], hour: 9, timezone: 'Australia/Sydney' }, new Date()).toISOString() && new Date(ap.next_run_at).getUTCHours() === 22);
   check('settings are cleaned (topics list, an unknown language dropped)', JSON.stringify(ap.settings.topics) === '["Emergency plumber Sydney"]' && ap.settings.language === '' && ap.settings.region === 'AU' && ap.settings.publishAs === 'publish');
   r = await api(autopilotApi, STRANGER, { action: 'save', agent: 'seo', intelProfileId: PROFILE, mode: 'auto' });
   check('an outsider can\'t change it', r.statusCode === 403 && ap.mode === 'earn_trust');
@@ -329,10 +329,11 @@ async function api(handler, caller, body) { callerId = caller; const res = mkRes
   console.log('\n──── Run 1: earning trust — it does the work, then asks ────');
   let t = await tick();
   check('nothing runs before it is due', t.scheduled === 0 && db.agent_jobs.length === 0);
-  clock = Date.parse('2026-11-23T22:01:00Z');
+  const firstRun = Date.parse(ap.next_run_at);
+  clock = firstRun + 60000;
   t = await tick();
   const job1 = db.agent_jobs[0];
-  check('when due, a job is created and the next run scheduled (a week on)', t.scheduled === 1 && ap.next_run_at === '2026-11-30T22:00:00.000Z' && ap.last_run_at === nowIso());
+  check('when due, a job is created and the next run scheduled (a week on)', t.scheduled === 1 && ap.next_run_at === new Date(firstRun + 7 * 86400000).toISOString() && ap.last_run_at === nowIso());
   check('with no saved profile, it read the website first', calls.analyze === 1 && db.seo_runs.length === 1 && db.seo_runs[0].intel_profile_id === PROFILE);
   check('the business\'s own topic was used first', db.seo_topics.length === 1 && db.seo_topics[0].topic === 'emergency plumber sydney' && job1.state.topic.topic === 'emergency plumber sydney');
   const a1 = db.seo_articles[0];
@@ -611,7 +612,7 @@ async function api(handler, caller, body) { callerId = caller; const res = mkRes
   check('…and expires', oauth.openState(xUrl.searchParams.get('state'), Date.now() + 16 * 60000) === null && oauth.openState('v1.forged.state.x') === null);
 
   const oreqs = [];
-  const oFetch = (routes) => async (url, init = {}) => { oreqs.push({ url, init }); for (const [re, rr] of routes) if (re.test(url)) return rr; return resp(404, { error: 'no route' }); };
+  const oFetch = (routes) => async (url, init = {}) => { oreqs.push({ url, init }); for (const [re, rr] of routes) if (re.test(url)) return typeof rr === 'function' ? rr(url, init) : rr; return resp(404, { error: 'no route' }); };
   const realFetch = global.fetch;
   global.fetch = oFetch([[/api\.x\.com\/2\/oauth2\/token/, resp(200, { access_token: 'xat', refresh_token: 'xrt', expires_in: 7200 })], [/api\.x\.com\/2\/users\/me/, resp(200, { data: { id: '42', username: 'acmeplumbing' } })]]);
   const getRes = mkRes(); getRes.end = function () { this.ended = true; return this; };
@@ -665,7 +666,7 @@ async function api(handler, caller, body) { callerId = caller; const res = mkRes
   const dbFetch = (extra = []) => async (url, init = {}) => {
     if (url.startsWith('https://db.example/rest/v1')) { const out = await sb(init.method || 'GET', url.slice('https://db.example/rest/v1'.length), init.body ? JSON.parse(init.body) : undefined); return { ok: out.ok, status: out.status, json: async () => out.data, text: async () => JSON.stringify(out.data) }; }
     oreqs.push({ url, init });
-    for (const [re, rr] of extra) if (re.test(url)) return typeof rr === 'function' ? rr() : rr;
+    for (const [re, rr] of extra) if (re.test(url)) return typeof rr === 'function' ? rr(url, init) : rr;
     return resp(404, {});
   };
   const pOk = mkPost({ platform: 'Twitter/X', body: 'Scheduled post' });
@@ -692,6 +693,92 @@ async function api(handler, caller, body) { callerId = caller; const res = mkRes
   const slots = spreadSlots(3, { hour: 10, timezone: 'Australia/Sydney' }, new Date('2026-11-23T01:00:00Z'));
   check('approved posts are spread one a day at the business\'s hour, starting tomorrow', JSON.stringify(slots.map(d => d.toISOString())) === JSON.stringify(['2026-11-23T23:00:00.000Z', '2026-11-24T23:00:00.000Z', '2026-11-25T23:00:00.000Z']));
   check('approving an autopilot\'s posts queues them for publishing (Social Studio and Nancy)', (ma.match(/applyAutoSchedule\(rows, payload\.autoSchedule/g) || []).length === 2 && /status: 'scheduled', publish_status: 'queued'/.test(read('api/mission-artifacts.js')));
+
+  console.log('\n──── Instagram: sign in, image made publishable, posted ────');
+  const igMedia = require(path.join(REPO, 'api/_lib/social-media.js'));
+  const { decodePng } = require(path.join(REPO, 'api/_lib/image-jpeg.js'));
+  process.env.INSTAGRAM_APP_ID = 'igid'; process.env.INSTAGRAM_APP_SECRET = 'igsec';
+  // A real 4x4 RGBA PNG.
+  const zl = require('zlib');
+  const crc = (b) => { let c, k = -1; for (let n = 0; n < b.length; n++) { c = (k ^ b[n]) & 255; for (let i = 0; i < 8; i++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; k = (k >>> 8) ^ c; } return (k ^ -1) >>> 0; };
+  const chunkP = (t, d) => { const l = Buffer.alloc(4); l.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([l, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(4, 0); ihdr.writeUInt32BE(4, 4); ihdr[8] = 8; ihdr[9] = 6;
+  const rowsP = Buffer.concat([0, 1, 2, 3].map(() => Buffer.concat([Buffer.from([0]), Buffer.alloc(16, 200)])));
+  const tinyPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunkP('IHDR', ihdr), chunkP('IDAT', zl.deflateSync(rowsP)), chunkP('IEND', Buffer.alloc(0))]);
+  check('the PNG decoder reads a real PNG', decodePng(tinyPng).width === 4 && decodePng(tinyPng).rgba[0] === 200);
+  const uploads = [];
+  const r2ok = { isR2Configured: () => true, uploadToR2: async (key, buf, type) => { uploads.push({ key, buf, type }); return `https://cdn.example/${key}`; } };
+  const igPost = { id: uuid(), platform: 'Instagram', image_url: `data:image/png;base64,${tinyPng.toString('base64')}`, metadata: { origin_agent: 'nancy' } };
+  db.social_posts.push(igPost);
+  const hosted = await igMedia.hostedJpeg(sb, igPost, { r2: r2ok });
+  check('a PNG stored inside the post is converted to JPEG, hosted, and the post keeps the address (done once)', /^https:\/\/cdn\.example\/social\/.+\.jpg$/.test(hosted) && uploads[0].type === 'image/jpeg' && uploads[0].buf[0] === 0xff && uploads[0].buf[1] === 0xd8 && igPost.image_url === hosted && igPost.metadata.image_converted_from === 'image/png');
+  check('…and an already-hosted JPEG is left alone', (await igMedia.hostedJpeg(sb, igPost, { r2: r2ok })) === hosted && uploads.length === 1);
+  threw = null; try { await igMedia.hostedJpeg(sb, { id: uuid(), image_url: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' }, { r2: r2ok }); } catch (e) { threw = e; }
+  check('a designed-template (SVG) image is refused with what to do, not posted broken', threw && threw.kind === 'unsupported' && /designed-template images \(SVG\)/.test(threw.message));
+  threw = null; try { await igMedia.hostedJpeg(sb, { id: uuid(), image_url: `data:image/png;base64,${tinyPng.toString('base64')}` }, { r2: { isR2Configured: () => false } }); } catch (e) { threw = e; }
+  check('with no image hosting it says so (not "Instagram isn\'t connected")', threw && threw.kind === 'not_configured' && /Image hosting \(R2\) isn't set up/.test(threw.message));
+  threw = null; try { await igMedia.hostedJpeg(sb, { id: uuid(), image_url: null }, { r2: r2ok }); } catch (e) { threw = e; }
+  check('a post with no image can\'t go to Instagram, and says why', threw && /only publishes posts with an image/.test(threw.message));
+
+  const igStart = new URL((await api(oauthApi, OWNER, { action: 'start', provider: 'instagram', intelProfileId: PROFILE })).body.url);
+  check('Instagram: its own business login, asking only to read the profile and publish', igStart.origin === 'https://www.instagram.com' && igStart.searchParams.get('scope') === 'instagram_business_basic,instagram_business_content_publish' && igStart.searchParams.get('redirect_uri') === 'https://app.example/api/oauth');
+  global.fetch = oFetch([[/api\.instagram\.com\/oauth\/access_token/, resp(200, { data: [{ access_token: 'short', user_id: '1789', permissions: 'instagram_business_basic' }] })], [/ig_exchange_token/, resp(200, { access_token: 'ig-long', expires_in: 5184000 })], [/\/me\?/, resp(200, { user_id: '1789', username: 'acmeplumbing', account_type: 'PERSONAL' })]]);
+  let igRes = mkRes(); igRes.end = function () { return this; };
+  await oauthApi({ method: 'GET', headers: {}, query: { code: 'c#_', state: igStart.searchParams.get('state') } }, igRes);
+  check('a personal Instagram account is refused with how to switch (personal accounts can\'t be posted to)', /Business or Creator/.test(new URLSearchParams(igRes.headers.Location.split('?')[1]).get('oauth_error')) && !db.connections.some(c => c.provider === 'instagram'));
+  const igStart2 = new URL((await api(oauthApi, OWNER, { action: 'start', provider: 'instagram', intelProfileId: PROFILE })).body.url);
+  const waitingIg = mkPost({ platform: 'Instagram', body: 'Waiting for Instagram', publish_status: 'not_connected', scheduled_at: new Date(Date.now() - 3600000).toISOString() });
+  const failedIg = mkPost({ platform: 'Instagram', body: 'Failed on the old setup', publish_status: 'failed', publish_error: 'Not connected — missing Vercel env var(s): INSTAGRAM_USER_ID' });
+  oreqs.length = 0;
+  global.fetch = oFetch([[/api\.instagram\.com\/oauth\/access_token/, resp(200, { data: [{ access_token: 'short', user_id: '1789' }] })], [/ig_exchange_token/, resp(200, { access_token: 'ig-long', expires_in: 5184000 })], [/\/me\?/, resp(200, { user_id: '1789', username: 'acmeplumbing', account_type: 'BUSINESS' })]]);
+  global.fetch = ((inner) => async (url, init) => (url.startsWith('https://db.example') ? dbFetch()(url, init) : inner(url, init)))(global.fetch);
+  igRes = mkRes(); igRes.end = function () { return this; };
+  await oauthApi({ method: 'GET', headers: {}, query: { code: 'c0de#_', state: igStart2.searchParams.get('state') } }, igRes);
+  const igConn = db.connections.find(c => c.provider === 'instagram');
+  const igTok = new URLSearchParams(oreqs.find(q => /oauth\/access_token/.test(q.url)).init.body);
+  check('a Business account connects: long-lived sign-in kept encrypted, the trailing "#_" Instagram adds to the code removed', igConn && igConn.label === 'Instagram — @acmeplumbing' && igConn.config.igUserId === '1789' && box.open(igConn.secret_enc).accessToken === 'ig-long' && igTok.get('code') === 'c0de' && igConn.intel_profile_id === PROFILE);
+  check('…and posts that were waiting for Instagram go back in the queue', waitingIg.publish_status === 'queued' && failedIg.publish_status === 'queued' && failedIg.publish_error === null);
+
+  const igc = { ...igConn, secret: box.open(igConn.secret_enc) };
+  igc.secret.expiresAt = new Date(Date.now() + 3 * 86400000).toISOString();
+  global.fetch = oFetch([[/refresh_access_token/, resp(200, { access_token: 'ig-renewed', expires_in: 5184000 })]]);
+  await oauth.fresh(sb, igc);
+  check('an Instagram sign-in is renewed a week before it would expire (they last 60 days)', box.open(igConn.secret_enc).accessToken === 'ig-renewed');
+
+  const igCalls = [];
+  const igApi = (statusSeq) => oFetch([
+    [/\/1789\/media_publish/, (u, i) => { igCalls.push(['publish', new URLSearchParams(i.body).get('creation_id')]); return resp(200, { id: 'media-9' }); }],
+    [/\/1789\/media$/, (u, i) => { igCalls.push(['container', new URLSearchParams(i.body)]); return resp(200, { id: 'cont-1' }); }],
+    [/\/cont-1\?/, () => resp(200, { status_code: statusSeq.shift() || 'FINISHED' })],
+    [/\/media-9\?/, () => resp(200, { permalink: 'https://www.instagram.com/p/abc/' })],
+  ]);
+  const igc2 = { ...igConn, secret: box.open(igConn.secret_enc) };
+  global.fetch = igApi(['IN_PROGRESS', 'FINISHED']);
+  const outIg = await sp.publishVia(sb, igc2, { id: igPost.id, platform: 'Instagram', body: 'Hot water out?', hashtags: ['plumbing'], image_url: hosted }, { sleepMs: 0 });
+  check('posting: the hosted JPEG and caption go up, it waits until Instagram has processed it, then publishes', igCalls[0][1].get('image_url') === hosted && igCalls[0][1].get('caption') === 'Hot water out?\n\n#plumbing' && igCalls[1][0] === 'publish' && igCalls[1][1] === 'cont-1' && outIg.url === 'https://www.instagram.com/p/abc/');
+  global.fetch = igApi(['ERROR']);
+  threw = null; try { await sp.publishVia(sb, igc2, { platform: 'Instagram', body: 'x', image_url: hosted }, { sleepMs: 0 }); } catch (e) { threw = e; }
+  check('an image Instagram can\'t process is a clear failure, not a retry loop', threw && threw.kind === 'permanent' && /couldn't use the image/.test(threw.message));
+  threw = null; try { await sp.publishVia(sb, igc2, { platform: 'Instagram', body: 'x', image_url: hosted, hashtags: Array.from({ length: 31 }, (_, i) => `t${i}`) }); } catch (e) { threw = e; }
+  check('more than 30 hashtags is refused with the reason', threw && /30 hashtags/.test(threw.message));
+
+  // The cron, end to end: a waiting Nancy post with a PNG stored inside it.
+  db.social_posts.forEach(p => { if (p.platform === 'Instagram') p.status = 'archived'; });
+  const nancyPost = mkPost({ platform: 'Instagram', body: 'Nancy day 1', image_url: `data:image/png;base64,${tinyPng.toString('base64')}` });
+  delete process.env.R2_ACCOUNT_ID;
+  global.fetch = dbFetch();
+  await runCron();
+  check('cron, no image hosting: the post fails saying exactly that (it doesn\'t claim Instagram isn\'t connected)', nancyPost.publish_status === 'failed' && /Image hosting \(R2\)/.test(nancyPost.publish_error) && /couldn't be published/.test(lastEvent('failed').title) && !/isn't connected/.test(lastEvent('failed').title));
+  Object.assign(process.env, { R2_ACCOUNT_ID: 'acc', R2_ACCESS_KEY_ID: 'k', R2_SECRET_ACCESS_KEY: 's', R2_BUCKET_NAME: 'b', R2_PUBLIC_BASE_URL: 'https://cdn.example' });
+  Object.assign(nancyPost, { publish_status: 'queued', scheduled_at: new Date(Date.now() - 1000).toISOString() });
+  igCalls.length = 0;
+  global.fetch = dbFetch([[/r2\.cloudflarestorage\.com/, resp(200, {})], [/\/1789\/media_publish/, (u, i) => { igCalls.push(['publish']); return resp(200, { id: 'media-9' }); }], [/\/1789\/media$/, (u, i) => { igCalls.push(['container', new URLSearchParams(i.body).get('image_url')]); return resp(200, { id: 'cont-1' }); }], [/\/cont-1\?/, resp(200, { status_code: 'FINISHED' })], [/\/media-9\?/, resp(200, { permalink: 'https://www.instagram.com/p/xyz/' })]]);
+  await runCron();
+  check('cron, with hosting: the PNG becomes a hosted JPEG and the post goes out on the business\'s own Instagram', nancyPost.status === 'published' && nancyPost.publish_platform_post_id === 'media-9' && /^https:\/\/cdn\.example\/social\/.+\.jpg$/.test(nancyPost.image_url) && igCalls[0][1] === nancyPost.image_url);
+  r = await api(connectionsApi, OWNER, { action: 'providers' });
+  check('Instagram is offered under Connections (sign in)', r.body.signIn.some(p => p.id === 'instagram' && p.configured === true));
+  check('…its app details can be set in admin Settings, and the database allows the connection', require(path.join(REPO, 'api/_lib/settings.js')).BY_KEY.has('INSTAGRAM_APP_SECRET') && /'instagram', 'x'\)/.test(read('supabase-autopilot.sql')));
+  global.fetch = realFetch;
 
   console.log('\n──── Search Console: sign in, report, act ────');
   const gscLib = require(path.join(REPO, 'api/_lib/gsc.js'));

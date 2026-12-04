@@ -15,9 +15,10 @@
 'use strict';
 
 const oauth = require('./oauth.js');
+const media = require('./social-media.js');
 
-const PLATFORM_PROVIDER = { 'LinkedIn': 'linkedin', 'LinkedIn (Personal)': 'linkedin', 'Facebook': 'facebook', 'Meta/Facebook': 'facebook', 'Twitter/X': 'x', 'X': 'x' };
-const LIMITS = { linkedin: 3000, facebook: 63206, x: 280 };
+const PLATFORM_PROVIDER = { 'LinkedIn': 'linkedin', 'LinkedIn (Personal)': 'linkedin', 'Facebook': 'facebook', 'Meta/Facebook': 'facebook', 'Instagram': 'instagram', 'Twitter/X': 'x', 'X': 'x' };
+const LIMITS = { linkedin: 3000, facebook: 63206, instagram: 2200, x: 280 };
 const FB = () => `https://graph.facebook.com/${process.env.FACEBOOK_GRAPH_VERSION || 'v21.0'}`;
 
 function providerFor(platform) { return PLATFORM_PROVIDER[platform] || null; }
@@ -66,6 +67,26 @@ async function publishVia(sb, conn, post, deps = {}) {
       : await oauth.http(`${FB()}/${encodeURIComponent(pageId)}/feed`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, access_token: token }) }, 'Facebook', deps);
     const id = r.post_id || r.id || null;
     return { platformPostId: id, url: id ? `https://www.facebook.com/${id}` : null, note: null };
+  }
+  if (conn.provider === 'instagram') {
+    const tags = (post.hashtags || []).length;
+    if (tags > 30) throw oauth.fail(`Instagram allows 30 hashtags; this post has ${tags}. Remove some in the Content Calendar and reschedule.`, 400, 'permanent');
+    const imageUrl = await (deps.hostedJpeg || media.hostedJpeg)(sb, post, deps);
+    const base = oauth.IG(), id = encodeURIComponent(conn.config.igUserId), tok = secret.accessToken;
+    const c = await oauth.http(`${base}/${id}/media`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: oauth.form({ image_url: imageUrl, caption: text, access_token: tok }) }, 'Instagram', deps);
+    if (!c.id) throw oauth.fail('Instagram didn\'t accept the image.', 502, 'transient');
+    // Instagram fetches and processes the image first; publish once it's ready.
+    for (let i = 0; i < 8; i++) {
+      const st = await oauth.http(`${base}/${encodeURIComponent(c.id)}?${oauth.form({ fields: 'status_code,status', access_token: tok })}`, {}, 'Instagram', deps);
+      if (st.status_code === 'FINISHED' || !st.status_code) break;
+      if (st.status_code === 'ERROR' || st.status_code === 'EXPIRED') throw oauth.fail(`Instagram couldn't use the image (${st.status || st.status_code}).`, 400, 'permanent');
+      if (i === 7) throw oauth.fail('Instagram was still processing the image.', 0, 'transient');
+      await new Promise(r => setTimeout(r, deps.sleepMs ?? 2000));
+    }
+    const pub = await oauth.http(`${base}/${id}/media_publish`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: oauth.form({ creation_id: c.id, access_token: tok }) }, 'Instagram', deps);
+    let url = null;
+    try { url = (await oauth.http(`${base}/${encodeURIComponent(pub.id)}?${oauth.form({ fields: 'permalink', access_token: tok })}`, {}, 'Instagram', deps)).permalink || null; } catch { /* the post is live either way */ }
+    return { platformPostId: pub.id || null, url, note: null };
   }
   if (conn.provider === 'x') {
     const r = await oauth.http('https://api.x.com/2/tweets', { method: 'POST', headers: { Authorization: `Bearer ${secret.accessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }, 'X', deps);

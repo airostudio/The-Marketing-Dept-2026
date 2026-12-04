@@ -1,6 +1,6 @@
 /**
  * api/_lib/oauth.js — "Sign in with…" for the accounts a business lets
- * Audema act on: LinkedIn, Facebook Pages, X, and Google (Search Console).
+ * Audema act on: LinkedIn, Facebook Pages, Instagram, X, and Google (Search Console).
  *
  * The flow (api/oauth.js):
  *   start     → a signed-in user asks to connect; we seal { who, which
@@ -39,7 +39,8 @@ async function http(url, init, who, deps = {}) {
   if (!res.ok) {
     const detail = str((body && (body.error_description || (body.error && (body.error.message || body.error)) || body.detail || body.message || body.title || body.raw)) || '', 300);
     const s = res.status;
-    if (s === 401 || s === 403 || (s === 400 && /invalid_grant|expired|revoked|invalid_token/i.test(detail))) throw fail(`${who} refused the sign-in${detail ? `: ${detail}` : ''}`, s, 'auth');
+    const metaAuth = body && body.error && (body.error.code === 190 || body.error.type === 'OAuthException' && /token|session/i.test(detail));
+    if (s === 401 || s === 403 || metaAuth || (s === 400 && /invalid_grant|expired|revoked|invalid_token/i.test(detail))) throw fail(`${who} refused the sign-in${detail ? `: ${detail}` : ''}`, s, 'auth');
     if (s === 429) { const ra = Number(res.headers && res.headers.get && res.headers.get('retry-after')); throw fail(`${who} is rate limiting${detail ? `: ${detail}` : ''}`, s, 'rate_limited', { retryAfterMs: ra > 0 ? ra * 1000 : null }); }
     if (s >= 500) throw fail(`${who} had a server error (${s})`, s, 'transient');
     throw fail(`${who} said no (${s})${detail ? `: ${detail}` : ''}`, s, 'permanent');
@@ -129,6 +130,39 @@ const x = {
   },
 };
 
+/* ── Instagram (professional accounts, Instagram's own business login) ─── */
+const IG = () => `https://graph.instagram.com/${process.env.INSTAGRAM_GRAPH_VERSION || 'v21.0'}`;
+const instagram = {
+  label: 'Instagram', kind: 'social', platforms: ['Instagram'],
+  env: ['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET'],
+  // Instagram sign-ins last 60 days and can be renewed while still valid: renew a week early.
+  refreshWindowMs: 7 * 86400000,
+  help: 'Sign in with the business\'s Instagram professional account (Business or Creator). Audema publishes the posts you approve to it. No Facebook Page needed.',
+  authUrl({ state, redirectUri }) {
+    return `https://www.instagram.com/oauth/authorize?${form({ client_id: process.env.INSTAGRAM_APP_ID, redirect_uri: redirectUri, response_type: 'code', scope: 'instagram_business_basic,instagram_business_content_publish', state })}`;
+  },
+  async finish({ code, redirectUri, now }, deps) {
+    const short = await http('https://api.instagram.com/oauth/access_token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form({ client_id: process.env.INSTAGRAM_APP_ID, client_secret: process.env.INSTAGRAM_APP_SECRET, grant_type: 'authorization_code', redirect_uri: redirectUri, code: String(code).replace(/#_$/, '') }) }, 'Instagram', deps);
+    const s0 = Array.isArray(short.data) ? short.data[0] || {} : short;
+    if (!s0.access_token) throw fail('Instagram didn\'t return a sign-in.', 502, 'permanent');
+    const long = await http(`https://graph.instagram.com/access_token?${form({ grant_type: 'ig_exchange_token', client_secret: process.env.INSTAGRAM_APP_SECRET, access_token: s0.access_token })}`, {}, 'Instagram', deps);
+    const token = long.access_token || s0.access_token;
+    const me = await http(`${IG()}/me?${form({ fields: 'user_id,username,account_type', access_token: token })}`, {}, 'Instagram', deps);
+    if (me.account_type && !/BUSINESS|MEDIA_CREATOR|CREATOR/i.test(me.account_type)) throw fail('That Instagram account is a personal account. Switch it to a Business or Creator account in the Instagram app (Settings → Account type), then connect again.', 403, 'permanent');
+    const username = str(me.username, 60);
+    return {
+      label: `Instagram — @${username || 'account'}`, siteUrl: username ? `https://www.instagram.com/${username}/` : null,
+      config: { igUserId: String(me.user_id || s0.user_id || ''), username },
+      secret: { accessToken: token, refreshToken: null, expiresAt: expiresAt(long.expires_in || 3600, now) },
+    };
+  },
+  async ping(conn, secret, deps) { await http(`${IG()}/me?${form({ fields: 'user_id,username', access_token: secret.accessToken })}`, {}, 'Instagram', deps); },
+  async refresh(secret, deps, now) {
+    const t = await http(`https://graph.instagram.com/refresh_access_token?${form({ grant_type: 'ig_refresh_token', access_token: secret.accessToken })}`, {}, 'Instagram', deps);
+    return { accessToken: t.access_token, expiresAt: expiresAt(t.expires_in, now) };
+  },
+};
+
 /* ── Google Search Console (read-only) ─────────────────────────────────── */
 const gsc = {
   label: 'Google Search Console', kind: 'data',
@@ -169,7 +203,7 @@ function pickProperty(list, siteUrl) {
   return list[0];
 }
 
-const PROVIDERS = { linkedin, facebook, x, gsc };
+const PROVIDERS = { linkedin, facebook, instagram, x, gsc };
 const isConfigured = (id) => !!PROVIDERS[id] && PROVIDERS[id].env.every(k => process.env[k]);
 
 /* ── State and PKCE ────────────────────────────────────────────────────── */
@@ -193,7 +227,7 @@ async function fresh(sb, conn, deps = {}) {
   const now = (deps.now || Date.now)();
   const s = conn.secret || {};
   const exp = s.expiresAt ? Date.parse(s.expiresAt) : null;
-  if (!exp || exp - now > 5 * 60 * 1000) return s;
+  if (!exp || exp - now > (p.refreshWindowMs || 5 * 60 * 1000)) return s;
   try {
     const next = await p.refresh(s, deps, now);
     await sb('PATCH', `/connections?id=eq.${conn.id}`, { secret_enc: box.seal({ ...s, ...next }), last_ok_at: new Date(now).toISOString() });
@@ -205,4 +239,4 @@ async function fresh(sb, conn, deps = {}) {
   }
 }
 
-module.exports = { PROVIDERS, isConfigured, pkcePair, sealState, openState, fresh, pickProperty, http, fail };
+module.exports = { PROVIDERS, isConfigured, pkcePair, sealState, openState, fresh, pickProperty, http, fail, form, IG };

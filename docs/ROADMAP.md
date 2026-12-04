@@ -23,7 +23,7 @@ SEO Autopilot writes and publishes to WordPress, Webflow, Shopify and Wix on a s
   - **Site fixes gaps.** Titles, descriptions and alt text are applied on WordPress (alt text; titles and descriptions only with Rank Math), Shopify and Webflow static pages. Still handed over to paste: Yoast sites, Webflow CMS items and images, Wix, and GoDaddy. Schema markup and broken links aren't fixed yet.
   - **Featured images** on published articles.
   - **Sign-in buttons for the platforms.** Logins are pasted (application password, token or API key) rather than connected by a one-click sign-in (OAuth app). Shopify and Wix one-click sign-in need a registered public app.
-  - **Social sign-in gaps.** LinkedIn, Facebook Pages and X publish through each business's own sign-in. Still missing: images on LinkedIn and X posts, Instagram and TikTok sign-in, and LinkedIn Company Pages.
+  - **Social sign-in gaps.** LinkedIn, Facebook Pages and X publish through each business's own sign-in. Instagram (Business/Creator accounts) publishes too, with PNG images converted to hosted JPEGs. Still missing: images on LinkedIn and X posts, Instagram carousels and Reels, Nancy's SVG template images on Instagram, TikTok sign-in, and LinkedIn Company Pages.
   - **Autopilot gaps.**
     - Nancy's first week is still made with the business on her page; the autopilot reuses that research for every week after.
     - The Deck Maker autopilot writes the deck's slides; the PowerPoint file is made when the business opens it in Deck Maker (there's no server-side PowerPoint writer).

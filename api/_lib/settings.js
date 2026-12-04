@@ -67,6 +67,8 @@ const CATALOG = [
     ['FACEBOOK_APP_ID', 'Facebook app ID', { secret: false }],
     ['FACEBOOK_APP_SECRET', 'Facebook app secret'],
     ['FACEBOOK_GRAPH_VERSION', 'Facebook Graph API version', { secret: false }],
+    ['INSTAGRAM_APP_ID', 'Instagram app ID (Instagram API with Instagram Login)', { secret: false }],
+    ['INSTAGRAM_APP_SECRET', 'Instagram app secret'],
     ['X_CLIENT_ID', 'X app client ID', { secret: false }],
     ['X_CLIENT_SECRET', 'X app client secret'],
     ['GOOGLE_OAUTH_CLIENT_ID', 'Google OAuth client ID (Search Console)', { secret: false }],
