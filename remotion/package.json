@@ -1,0 +1,37 @@
+{
+  "name": "audema-siteflip-renderer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TikTok SiteFlip Studio — the 9:16 Remotion composition and the render worker that records the sites, renders the episode and stores it in R2.",
+  "scripts": {
+    "studio": "remotion studio index.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && remotion bundle index.ts --out-dir=build",
+    "test": "tsx test/timeline.test.ts",
+    "preview:still": "remotion still index.ts TikTokMakeover out/preview.png --props=sample-props.json --frame=300",
+    "worker": "tsx worker/index.ts",
+    "worker:once": "tsx worker/index.ts --once",
+    "worker:serve": "tsx worker/index.ts --serve",
+    "lambda:deploy": "tsx worker/lambda-deploy.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1194.0",
+    "@remotion/bundler": "4.0.550",
+    "@remotion/cli": "4.0.550",
+    "@remotion/lambda": "4.0.550",
+    "@remotion/renderer": "4.0.550",
+    "playwright": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "remotion": "4.0.550"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "tsx": "^4.23.16",
+    "typescript": "~5.9.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

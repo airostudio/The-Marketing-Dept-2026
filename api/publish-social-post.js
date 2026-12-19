@@ -8,6 +8,7 @@
  *   cta?:       string,
  *   hashtags?:  string[],
  *   imageUrl?:  string,           // data URI or hosted URL of a rendered creative
+ *   videoUrl?:  string,           // public https URL of a finished video (TikTok video, Instagram Reel, link on X)
  * }
  *
  * Returns: {
@@ -179,11 +180,18 @@ async function publishLinkedInPersonal(post) {
 }
 
 // ── X (Twitter) v2 tweet creation ────────────────────────────────────────────
+// With a videoUrl the tweet carries the video's public link rather than an
+// uploaded copy: X's video upload is a separate chunked media API, and a link
+// to the hosted MP4 is what this adapter can honestly deliver today. The link
+// is kept whole — the text is cut to leave room for it, never the other way.
+const X_LINK_RESERVE = 24; // t.co wraps any URL to 23 characters, plus the newline
 async function publishTwitter(post) {
   const accessToken = process.env.TWITTER_USER_ACCESS_TOKEN;
   if (!accessToken) return missingEnvResult(['TWITTER_USER_ACCESS_TOKEN']);
 
-  const message = composeMessage(post).slice(0, 280);
+  const message = post.videoUrl
+    ? `${composeMessage(post).slice(0, 280 - X_LINK_RESERVE).trim()}\n${post.videoUrl}`
+    : composeMessage(post).slice(0, 280);
   const res = await fetch('https://api.twitter.com/2/tweets', {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
@@ -208,6 +216,7 @@ async function publishInstagram(post) {
   const igUserId = process.env.INSTAGRAM_USER_ID;
   const accessToken = process.env.INSTAGRAM_ACCESS_TOKEN || process.env.META_PAGE_ACCESS_TOKEN;
   if (!igUserId || !accessToken) return missingEnvResult(['INSTAGRAM_USER_ID', 'INSTAGRAM_ACCESS_TOKEN (or META_PAGE_ACCESS_TOKEN)']);
+  if (post.videoUrl) return publishInstagramReel(post, igUserId, accessToken);
   if (!post.imageUrl || post.imageUrl.startsWith('data:')) {
     return { success: false, status: 'failed', error: 'Instagram requires a real hosted image URL — a data: URI cannot be fetched by Meta\'s servers. Render the creative with SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY configured so it gets a hostedUrl.' };
   }
@@ -247,16 +256,122 @@ async function publishInstagram(post) {
   return { success: true, status: 'published', platformPostId: publishData.id, url };
 }
 
-// ── TikTok — Content Posting API, direct photo post ─────────────────────────
+// ── Instagram Reel — container, wait for Meta to ingest the video, publish ───
+// A Reel is the same two calls as a photo plus a wait in the middle: Meta
+// fetches and transcodes the MP4 from our URL, and media_publish fails until
+// the container reports FINISHED. IG_POLL is exported so a test can shorten it.
+const IG_POLL = { intervalMs: 5000, maxMs: 90000 };
+
+async function publishInstagramReel(post, igUserId, accessToken) {
+  const base = `https://graph.facebook.com/v19.0/${encodeURIComponent(igUserId)}`;
+  const createRes = await fetch(`${base}/media`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ media_type: 'REELS', video_url: post.videoUrl, caption: composeMessage(post).slice(0, 2200), share_to_feed: true, access_token: accessToken }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const createData = await createRes.json().catch(() => ({}));
+  if (!createRes.ok || !createData.id) {
+    return { success: false, status: 'failed', error: createData.error?.message || `Instagram Reel container error ${createRes.status}` };
+  }
+
+  const deadline = Date.now() + IG_POLL.maxMs;
+  let ready = false;
+  while (Date.now() <= deadline) {
+    const stRes = await fetch(`https://graph.facebook.com/v19.0/${createData.id}?fields=status_code&access_token=${encodeURIComponent(accessToken)}`, { signal: AbortSignal.timeout(10000) });
+    const st = await stRes.json().catch(() => ({}));
+    if (st.status_code === 'FINISHED') { ready = true; break; }
+    if (st.status_code === 'ERROR' || st.status_code === 'EXPIRED') {
+      return { success: false, status: 'failed', error: `Instagram could not process the video (${st.status_code}). Check it is an H.264 MP4 at a public https URL.` };
+    }
+    await new Promise(r => setTimeout(r, IG_POLL.intervalMs));
+  }
+  if (!ready) return { success: false, status: 'failed', error: 'Instagram is still processing the video; try publishing again in a minute.' };
+
+  const publishRes = await fetch(`${base}/media_publish`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ creation_id: createData.id, access_token: accessToken }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const publishData = await publishRes.json().catch(() => ({}));
+  if (!publishRes.ok || !publishData.id) {
+    return { success: false, status: 'failed', error: publishData.error?.message || `Instagram Reel publish error ${publishRes.status}` };
+  }
+  let url;
+  try {
+    const pl = await fetch(`https://graph.facebook.com/v19.0/${publishData.id}?fields=permalink&access_token=${encodeURIComponent(accessToken)}`, { signal: AbortSignal.timeout(10000) });
+    url = (await pl.json().catch(() => ({}))).permalink;
+  } catch { /* non-fatal — the Reel is already live */ }
+  return { success: true, status: 'published', platformPostId: publishData.id, url };
+}
+
+// ── TikTok — Content Posting API, direct post (photo or video) ──────────────
 // TikTok's Content Posting API only accepts media it can pull from a public
 // URL (same constraint as Instagram), and the "init" call queues the post
 // for async processing rather than publishing it inline — so a successful
 // response here means "TikTok accepted it," not "it's live yet." Requires a
 // TikTok app that has passed the Content Posting API's per-app review before
-// any of this will actually authenticate.
+// any of this will actually authenticate. PULL_FROM_URL additionally needs the
+// URL's domain (or prefix) verified in the TikTok developer portal.
+
+/**
+ * An access token TikTok will accept. TikTok access tokens last 24 hours, so a
+ * deployment that is meant to keep posting sets TIKTOK_CLIENT_KEY,
+ * TIKTOK_CLIENT_SECRET and TIKTOK_REFRESH_TOKEN (valid ~1 year) and a fresh
+ * access token is fetched for each publish. A bare TIKTOK_ACCESS_TOKEN still
+ * works, for as long as it lives.
+ */
+async function tiktokAccessToken() {
+  const clientKey = process.env.TIKTOK_CLIENT_KEY;
+  const clientSecret = process.env.TIKTOK_CLIENT_SECRET;
+  const refreshToken = process.env.TIKTOK_REFRESH_TOKEN;
+  if (clientKey && clientSecret && refreshToken) {
+    const res = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_key: clientKey, client_secret: clientSecret, grant_type: 'refresh_token', refresh_token: refreshToken }).toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.access_token) return { token: data.access_token };
+    return { error: `TikTok token refresh failed: ${data.error_description || data.error || res.status}. Re-authorize the TikTok app and update TIKTOK_REFRESH_TOKEN.` };
+  }
+  if (process.env.TIKTOK_ACCESS_TOKEN) return { token: process.env.TIKTOK_ACCESS_TOKEN };
+  return { missing: ['TIKTOK_ACCESS_TOKEN'] };
+}
+
 async function publishTikTok(post) {
-  const accessToken = process.env.TIKTOK_ACCESS_TOKEN;
-  if (!accessToken) return missingEnvResult(['TIKTOK_ACCESS_TOKEN']);
+  const auth = await tiktokAccessToken();
+  if (auth.missing) return missingEnvResult(auth.missing);
+  if (auth.error) return { success: false, status: 'failed', error: auth.error };
+  const accessToken = auth.token;
+
+  // Video: the whole caption is the post's title (up to 2,200 characters).
+  if (post.videoUrl) {
+    const res = await fetch('https://open.tiktokapis.com/v2/post/publish/video/init/', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({
+        post_info: {
+          title: composeMessage(post).slice(0, 2200),
+          // An app that has not passed TikTok's audit can only post privately:
+          // set TIKTOK_PRIVACY_LEVEL=SELF_ONLY while testing.
+          privacy_level: process.env.TIKTOK_PRIVACY_LEVEL || 'PUBLIC_TO_EVERYONE',
+          disable_duet: false, disable_comment: false, disable_stitch: false,
+          video_cover_timestamp_ms: 1000,
+        },
+        source_info: { source: 'PULL_FROM_URL', video_url: post.videoUrl },
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || (data.error && data.error.code && data.error.code !== 'ok')) {
+      return { success: false, status: 'failed', error: data.error?.message || `TikTok API error ${res.status}` };
+    }
+    return { success: true, status: 'publishing', platformPostId: data.data?.publish_id };
+  }
+
   if (!post.imageUrl || post.imageUrl.startsWith('data:')) {
     return { success: false, status: 'failed', error: 'TikTok requires a real hosted image URL for a photo post (PULL_FROM_URL) — a data: URI cannot be fetched by TikTok. Render the creative with SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY configured so it gets a hostedUrl.' };
   }
@@ -316,13 +431,13 @@ function composeMessage(post) {
  * below and by api/cron-auto-publish.js (which requires this file directly
  * to reuse the exact same adapters rather than duplicating them).
  */
-async function publishPost({ platform, headline = '', body = '', cta = '', hashtags = [], imageUrl = '' }) {
+async function publishPost({ platform, headline = '', body = '', cta = '', hashtags = [], imageUrl = '', videoUrl = '' }) {
   const adapter = ADAPTERS[platform];
   if (!adapter) {
     return { success: false, status: 'not_supported', error: `No publish adapter for platform "${platform}".` };
   }
   try {
-    return await adapter({ headline, body, cta, hashtags, imageUrl });
+    return await adapter({ headline, body, cta, hashtags, imageUrl, videoUrl });
   } catch (err) {
     return { success: false, status: 'failed', error: err.message };
   }
@@ -341,13 +456,16 @@ module.exports = withFailureReporting('api/publish-social-post', async function 
   const auth = await requireUser(req, res);
   if (!auth) return;
 
-  const { platform, headline = '', body = '', cta = '', hashtags = [], imageUrl = '' } = req.body || {};
+  const { platform, headline = '', body = '', cta = '', hashtags = [], imageUrl = '', videoUrl = '' } = req.body || {};
   if (!platform) return res.status(400).json({ error: 'platform is required' });
   if (!body && !headline) return res.status(400).json({ error: 'body or headline is required' });
+  // The platforms fetch this themselves, so it has to be a real public link.
+  if (videoUrl && !/^https:\/\//i.test(String(videoUrl))) return res.status(400).json({ error: 'videoUrl must be a public https URL' });
 
-  const result = await publishPost({ platform, headline, body, cta, hashtags, imageUrl });
+  const result = await publishPost({ platform, headline, body, cta, hashtags, imageUrl, videoUrl: videoUrl || '' });
   return res.json(result);
 });
 
 module.exports.publishPost = publishPost;
 module.exports.ADAPTERS = ADAPTERS;
+module.exports.IG_POLL = IG_POLL;
