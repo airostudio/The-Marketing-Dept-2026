@@ -75,6 +75,7 @@ SOURCES = [
     'supabase-workspaces.sql',
     'supabase-tiktok-makeover.sql',
     'supabase-profile-access.sql',
+    'supabase-function-access.sql',
 ]
 
 POLICY_1 = re.compile(r'(?m)^CREATE POLICY ("([^"]+)"|(\S+)) ON (\w+)')
