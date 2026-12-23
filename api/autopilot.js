@@ -10,8 +10,9 @@
  *   approve { jobId, edits? }          → publish (edits to title/meta/body are applied first);
  *                                        counts toward earned trust
  *   reject  { jobId, reason? }         → nothing is published; the topic is set aside
+ *   fixes   { jobId }                  → the site fixes a job proposes (approve with edits: { fixes: [{ id, include, value }] })
  *   retry   { jobId }                  → try a failed job again from where it stopped
- *   article { articleId }              → the article's text, for preview or copy/paste
+ *   article { articleId } | { jobId }  → the article's text (or a job's rewrite), for preview or copy/paste
  */
 
 'use strict';
@@ -58,7 +59,7 @@ module.exports = withFailureReporting('api/autopilot', async function handler(re
   if (!auth) return;
   if (rateLimited(req, res, { name: 'autopilot', max: 40, windowMs: 60 * 1000, auth })) return;
   const sb = (m, p, b) => sbRest(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, m, p, b);
-  const uid = auth.user.id;
+  const uid = auth.userId;
   const body = req.body || {};
   const now = new Date();
   const tableError = (r) => (r.status === 404 ? { code: 'not_installed', error: 'Autopilot is not installed. Run supabase-autopilot.sql in the Supabase SQL editor.' } : { code: 'db_error', error: `Database error (HTTP ${r.status}).` });
@@ -88,7 +89,7 @@ module.exports = withFailureReporting('api/autopilot', async function handler(re
       if (body.action === 'save') {
         const cadence = cleanCadence(body.cadence);
         // Agents whose work ends in a draft for approval always ask; only SEO can earn the right to publish.
-        const mode = handler.approvalOnly ? 'approve' : (MODES.includes(body.mode) ? body.mode : 'earn_trust');
+        const mode = handler.approvalOnly ? 'approve' : handler.informOnly ? 'auto' : (MODES.includes(body.mode) ? body.mode : 'earn_trust');
         let connectionId = null;
         if (body.connectionId) {
           if (!isUuid(body.connectionId)) return res.status(400).json({ error: 'connectionId is not a valid id.' });
@@ -155,6 +156,21 @@ module.exports = withFailureReporting('api/autopilot', async function handler(re
         await resolve();
         return res.json({ ok: true, status: 'cancelled', note: 'Nothing was published. That topic is set aside.' });
       }
+      if (job.kind === 'site_fixes') {
+        // The business ticks, unticks or edits each fix before approving.
+        const edits = new Map((Array.isArray(body.edits && body.edits.fixes) ? body.edits.fixes : []).map(f => [String(f.id), f]));
+        const list = (st.fixes || []).map(f => {
+          const e = edits.get(f.id); if (!e) return f;
+          const limit = f.type === 'title' ? 70 : f.type === 'meta' ? 170 : 125;
+          const v = str(e.value, limit);
+          return { ...f, include: e.include !== false && !!(v || f.value), value: v || f.value };
+        });
+        if (!list.some(f => f.include)) return res.status(400).json({ error: 'Nothing is ticked. Reject it instead if none of the fixes should be made.' });
+        const uf = await sb('PATCH', `/agent_jobs?id=eq.${job.id}&status=eq.waiting_approval`, { status: 'queued', run_at: now.toISOString(), step_attempts: 0, state: { ...st, fixes: list, approvedBy: uid, approvedAt: now.toISOString() } });
+        if (!uf.ok || !(uf.data || []).length) return res.status(409).json({ error: 'Someone else already answered this.' });
+        await resolve();
+        return res.json({ ok: true, status: 'queued', note: `Approved ${list.filter(f => f.include).length} fix${list.filter(f => f.include).length === 1 ? '' : 'es'}. They're applied within a few minutes.` });
+      }
       let article = st.article;
       const e = body.edits && typeof body.edits === 'object' ? body.edits : null;
       if (e && article) {
@@ -164,7 +180,8 @@ module.exports = withFailureReporting('api/autopilot', async function handler(re
       const u = await sb('PATCH', `/agent_jobs?id=eq.${job.id}&status=eq.waiting_approval`, { status: 'queued', run_at: now.toISOString(), step_attempts: 0, state: { ...st, article, approvedBy: uid, approvedAt: now.toISOString() } });
       if (!u.ok || !(u.data || []).length) return res.status(409).json({ error: 'Someone else already answered this.' });
       let trust = null;
-      if (ap && ap.mode === 'earn_trust') {
+      // A refresh of a live article always asks; it doesn't count toward publishing on its own.
+      if (ap && ap.mode === 'earn_trust' && job.kind === 'seo_article') {
         trust = Math.min(ap.trust_required, (ap.trust_earned || 0) + 1);
         await sb('PATCH', `/autopilots?id=eq.${ap.id}`, { trust_earned: trust });
       }
@@ -183,6 +200,22 @@ module.exports = withFailureReporting('api/autopilot', async function handler(re
       await sb('PATCH', `/agent_jobs?id=eq.${job.id}&status=eq.failed`, { status: 'queued', run_at: now.toISOString(), step_attempts: 0, finished_at: null });
       await sb('PATCH', `/activity_events?job_id=eq.${job.id}&kind=eq.failed&resolved_at=is.null`, { resolved_at: now.toISOString() });
       return res.json({ ok: true, note: 'Trying again from where it stopped.' });
+    }
+
+    if (body.action === 'fixes') {
+      const { job, err, http } = await jobAndAutopilot(body.jobId);
+      if (err) return res.status(http).json(err);
+      if (job.kind !== 'site_fixes') return res.status(400).json({ error: 'This isn\'t a set of site fixes.' });
+      return res.json({ ok: true, status: job.status, fixes: ((job.state || {}).fixes || []).map(f => ({ id: f.id, page: f.page, type: f.type, problem: f.problem, current: f.current, value: f.value, src: f.src || null, auto: !!f.auto, include: f.include !== false })), results: (job.state || {}).results || {} });
+    }
+
+    if (body.action === 'article' && body.jobId) {
+      // The rewrite a job is asking about (a refresh isn't saved over the live article until approved).
+      const { job, err, http } = await jobAndAutopilot(body.jobId);
+      if (err) return res.status(http).json(err);
+      const a = (job.state || {}).article;
+      if (!a) return res.status(404).json({ error: 'Nothing has been written for this yet.' });
+      return res.json({ ok: true, article: { id: null, title: a.title, metaDescription: a.meta_description, slug: a.slug, keyword: a.target_keyword, markdown: a.body_markdown, html: md.toHtml(a.body_markdown, { dropFirstH1: true }), status: job.status, publishedUrl: (job.state.original || {}).url || null, words: (job.state.checks || {}).words || null } });
     }
 
     if (body.action === 'article') {

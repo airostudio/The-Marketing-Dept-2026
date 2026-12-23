@@ -685,12 +685,16 @@ Every 2 months, `api/cron-agent-audit.js` runs a real, live web-search-backed re
 
 1. Run `supabase-agent-audits.sql` in Supabase Dashboard → SQL Editor. This creates `agent_audit_runs` and `agent_audit_findings` — read-only for any signed-in user (it's meta-info about the product's own agents, not client data), writes only via the service-role key.
 2. No new env vars if `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `CRON_SECRET` are already set from earlier sections — this feature reuses all four.
-3. The Vercel Cron entry (`vercel.json`) fires at `0 6 1 */2 *` — 06:00 UTC on the 1st of every odd month (Jan, Mar, May, Jul, Sep, Nov).
-4. Scotty (`web/scotty.html`) shows an "🛰️ Agent Audit" card in Mission Control whenever a run exists, with agent/flagged counts and a "View Report" button that opens the full per-agent findings (gaps, recommendations, security notes, sources).
+3. Run `supabase-agent-audits.sql` again if you ran it before November 2026. It adds the `progress` and `finished_at` columns and the `running` status.
+4. The Vercel Cron entry (`vercel.json`) fires at `*/10 6-8 1 */2 *`: every 10 minutes from 06:00 to 08:50 UTC on the 1st of every odd month (Jan, Mar, May, Jul, Sep, Nov). The first call of the window starts the audit and later calls finish it. Once it's done, the rest of the window does nothing. To run an audit now, call `/api/cron-agent-audit?force=1` with the cron secret.
+5. Scotty (`web/scotty.html`) shows an "🛰️ Agent Audit" card in Mission Control whenever a run exists, with agent/flagged counts and a "View Report" button that opens the full per-agent findings (gaps, recommendations, security notes, sources).
 
 **What this job deliberately does NOT do**: it never modifies any other agent's code, prompts, or behavior — it only produces a research report for a human to act on. Auto-patching production files from an unsupervised cron job would be a real safety regression, not a step toward genuine autonomy; consequential changes stay gated behind human review.
 
-Each of the 15 per-agent research calls runs concurrently (`Promise.allSettled`, 40s timeout each) to fit inside Vercel's 60s function budget. If an individual agent's research call fails (timeout, rate limit, etc.), it's recorded with an `error` field and `up_to_date: true` — a failed run is never mistaken for a "this agent needs work" flag.
+Each agent's research (web searches plus a written finding) gets up to 110 seconds. The first audit allowed 40 seconds and every agent timed out. Eight agents are researched in parallel per invocation, and each finding is saved as it lands.
+- **Retries:** an agent whose research times out or is rate-limited is retried on the next invocation, up to 3 tries.
+- **Recorded failures:** after the third try it's recorded with its `error` and `up_to_date: true`, so a failure is never mistaken for a "this agent needs work" flag.
+- **Scotty's card** shows only finished audits.
 
 ---
 
@@ -770,6 +774,56 @@ SEO Autopilot (`/seo/autopilot.html`) picks a topic, writes the article, checks 
    - **Shopify**: the store's `.myshopify.com` address + a custom app's Admin API token (`read_content`, `write_content`).
    - **Wix**: an API key with Wix Blog permission + the Site ID.
    - **GoDaddy Website Builder**: no publishing API exists, so each article is prepared ready to paste, and the business is told when one is ready.
+
+---
+
+## Settings and clients (selling Audema to other marketing clients)
+
+Third-party keys and options are set on the admin **Settings** page (`/admin/settings.html`), not only in Vercel:
+- **Platform defaults** are your keys, used by everyone.
+- **Clients** are the businesses or agencies you sell Audema to. Add a client, put their users in it on the **Users** page (with one user as the client's **owner**), and set the client's own values. Examples: their own Anthropic key, Resend account and sender address, their own LinkedIn/Facebook/X/Google sign-in apps, R2 bucket, Places key.
+- A client's owner can manage those values themselves at `/client-settings.html`.
+
+When an agent needs a key, Audema uses the **client's own value**, then **your platform default**, then the **Vercel environment variable**. Every request runs with its signed-in user's client. Background work (autopilot jobs, scheduled posts, email flows, Blade sweeps, competitor watch, public scorecards, sign-ins) runs with the business owner's client. Values are encrypted with `CONNECTIONS_ENCRYPTION_KEY` and never shown again; admins see only the last four characters. Platform admins see clients' hints. Client owners never see your platform keys.
+
+1. Run `supabase-workspaces.sql` (also in `supabase-install-all.sql`).
+2. `CONNECTIONS_ENCRYPTION_KEY` must be set in Vercel; settings can't be saved without it.
+3. Database settings switch on automatically on Vercel. Set `APP_SETTINGS_DB=off` to ignore them, or `APP_SETTINGS_DB=on` to use them elsewhere.
+4. A change takes effect at once on the server that saved it, and within a minute everywhere else.
+
+**These stay in Vercel only** (the app needs them to start, or they protect the whole platform): `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`, `CRON_SECRET`, `CONNECTIONS_ENCRYPTION_KEY`, `UNSUBSCRIBE_SECRET`, `SCORECARD_SECRET`, `MCP_SECRET`, `STRIPE_*`, `RESEND_WEBHOOK_SECRET`, `OWNER_EMAIL`, the Webese and BuiltWith-tool secrets, and the credit-cost settings.
+
+---
+
+## Sign in with LinkedIn, Facebook, X and Google (each business's own accounts)
+
+Businesses connect their own social accounts and Search Console under **Connections** by signing in. Audema then publishes the posts they approve and schedule through **their** accounts, and reads **their** search data. Tokens are stored encrypted (`CONNECTIONS_ENCRYPTION_KEY`), refreshed automatically, and a refused sign-in pauses the work and asks the business to sign in again.
+
+Each network needs an app registered once by you (Audema's owner). For every app, add this **redirect URI** exactly: `https://<your app domain>/api/oauth` (it uses `APP_BASE_URL`).
+
+| Network | Env vars | Where to create the app | Permissions to request |
+|---|---|---|---|
+| LinkedIn | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | linkedin.com/developers → Create app → Products: "Sign In with LinkedIn using OpenID Connect" and "Share on LinkedIn" | `openid profile w_member_social` (posts as the signed-in member) |
+| Facebook Pages | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` (optional `FACEBOOK_GRAPH_VERSION`, default v21.0) | developers.facebook.com → Create app (Business) → Facebook Login for Business | `pages_show_list`, `pages_manage_posts`, `pages_read_engagement`. **Meta App Review** is required before businesses other than your app's admins/testers can connect |
+| X | `X_CLIENT_ID`, `X_CLIENT_SECRET` | developer.x.com → Project → App → User authentication: OAuth 2.0, type "Web App" (confidential) | `tweet.read tweet.write users.read offline.access`. Posting needs an X API plan that allows writes |
+| Google Search Console | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | console.cloud.google.com → enable "Google Search Console API" → OAuth consent screen → Credentials → OAuth client ID (Web application) | `webmasters.readonly`. Google verification of the consent screen is needed before it leaves "testing" mode (100 test users) |
+
+Until a network's env vars are set, its button shows "not set up yet". The older deployment-wide tokens (`META_PAGE_ACCESS_TOKEN`, `LINKEDIN_ACCESS_TOKEN`, `TWITTER_USER_ACCESS_TOKEN`…) still work as a fallback for posts whose business hasn't signed in.
+
+**Search report** (`/autopilot.html`): once a business signs in to Search Console, a weekly report reads its own search data. It shows clicks and positions against the previous 28 days and how each article Audema published is doing. It adds searches the site nearly ranks for (positions 8–20, with real impressions) to SEO Autopilot's plan, which writes those first. When a published article slips 3+ places, SEO Autopilot rewrites it and asks before updating the live post in place. Run `supabase-autopilot.sql` again for the `search_snapshots` table and the new `seo_articles` / `seo_topics` columns.
+
+**Site fixes** (`/autopilot.html`): checks the business's live pages for missing or weak titles, meta descriptions and image alt text. It writes fixes from each page's own words (alt text from looking at the image) and drops any fix that adds a figure the page doesn't state. The business ticks or edits each fix, then it applies them where the platform allows:
+- **WordPress:** alt text, plus titles and descriptions when the site uses Rank Math.
+- **Shopify:** pages, blog posts and products, and product image alt text. The custom app needs `write_products` as well as `write_content`.
+- **Webflow:** static pages. The site token needs "Pages: read and write".
+- **Everything else** is handed over ready to paste.
+
+**Nancy, Pat and the Deck Maker on autopilot** (`/autopilot.html`):
+- **Nancy's week.** After the first week is made with Nancy on her page (that's where she learns the brand), every following week is made on schedule. The autopilot calls her own plan and image code server-side, one day at a time, then the week waits for approval. Approving posts one a day through the business's signed-in accounts. It needs R2 image hosting (`R2_*`); without it the week stops and says so.
+- **Pat's campaign.** Drafted with every check Pat's page runs, then approved in What happened. With "send it when I approve" on, it goes to the subscribed contacts with the audience tags through Pat's own send path: suppression, daily quota, compliance footer and unsubscribe link. A full daily quota carries on the next day, and nobody is emailed twice.
+- **Deck Maker.** A monthly marketing review deck built only from the business's real numbers. Lines with figures not in the data are removed. "Open in Deck Maker" turns it into the PowerPoint.
+
+**Not yet:** images on LinkedIn and X posts (they go out as text, and the business is told); Instagram and TikTok sign-in; posting to a LinkedIn Company Page (needs LinkedIn's Community Management API approval).
 
 ---
 
