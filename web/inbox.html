@@ -38,11 +38,13 @@
   let events = [], filter = 'all';
   const open = new Map(); // event id → loaded article
   const reviews = new Map(); // event id → loaded mission artifact
+  const fixSets = new Map(); // event id → proposed site fixes
 
   function actions(e) {
     const a = e.action || {};
     if (e.resolved) return '';
     if (e.kind === 'needs_approval' && a.type === 'approve') return `<button class="ap-btn" data-preview="${esc(e.id)}">Read it</button>`;
+    if (e.kind === 'needs_approval' && a.type === 'fixes') return `<button class="ap-btn" data-fixes="${esc(e.id)}">Review the fixes</button>`;
     if (e.kind === 'needs_approval' && a.type === 'artifact') return `<button class="ap-btn" data-review="${esc(e.id)}">Review</button>`;
     if (e.kind === 'needs_permission' && a.type === 'settings') return `<a class="ap-btn" href="/autopilot.html#${esc(encodeURIComponent(a.agent || ''))}">Open settings</a>`;
     if (e.kind === 'needs_permission' && a.type === 'link' && localHref(a.href)) return `<a class="ap-btn" href="${esc(localHref(a.href))}">Open</a>`;
@@ -73,6 +75,15 @@
     if (art.kind === 'social_posts') {
       return `<div class="ap-preview">${(p.posts || []).map(x => `<div style="border-bottom:1px solid #ddd;padding:8px 0;"><strong>${esc(x.platform)}</strong>${x.title ? ` — ${esc(x.title)}` : ''}<div style="white-space:pre-wrap">${esc(x.body)}</div>${(x.hashtags || []).length ? `<div>${x.hashtags.map(h => '#' + esc(h)).join(' ')}</div>` : ''}${x.problem ? `<div style="color:#b45309">⚠ ${esc(x.problem)}</div>` : ''}</div>`).join('')}</div>`;
     }
+    if (art.kind === 'deck_outline') {
+      return `<div class="ap-preview">${(p.slides || []).map((sl, i) => `<h3>${i + 1}. ${esc(sl.title)}</h3><ul>${(sl.bullets || []).map(b => `<li>${esc(b)}</li>`).join('')}</ul>`).join('')}</div><p><a class="ap-btn ghost" href="/agents/deck-agent.html?artifact=${encodeURIComponent(art.id)}">Open in Deck Maker</a></p>`;
+    }
+    if (art.kind === 'pat_campaign') {
+      return `${p.review && p.review.approved === false ? '<p class="ap-warn">Pat\'s review found problems, so it can\'t be approved as is.</p>' : ''}<div class="ap-preview"><p><strong>Subject:</strong> ${esc(p.subject || '')}</p><div style="white-space:pre-wrap">${esc(p.text || '')}</div></div><p class="ap-muted">${p.autoSend ? 'Approving sends it to contacts tagged ' + esc(((p.params || {}).audienceTags || []).join(' + ')) + ', within your daily limit.' : 'Approving gets it ready to send from Pat\'s page.'}</p>`;
+    }
+    if (art.kind === 'nancy_week') {
+      return `<div class="ap-preview">${(p.posts || []).map(x => `<div style="display:flex;gap:10px;border-bottom:1px solid #ddd;padding:8px 0;">${safeHref(x.imageUrl) ? `<img src="${esc(safeHref(x.imageUrl))}" alt="" style="width:96px;height:120px;object-fit:cover;border-radius:6px;">` : ''}<div><strong>Day ${esc(x.day)}</strong> — ${esc(x.slide_headline || x.hook || '')}<div style="white-space:pre-wrap">${esc(x.caption || '')}</div></div></div>`).join('')}</div>`;
+    }
     return `<div class="ap-preview" style="white-space:pre-wrap">${esc(JSON.stringify(p, null, 2).slice(0, 4000))}</div>`;
   }
 
@@ -82,7 +93,22 @@
     return `<div>${artifactBody(art)}<div class="ap-row" style="margin-top:10px;">${decided ? `<span class="ap-muted">Already ${esc(String(art.status).replace('_', ' '))}.</span>` : `<button class="ap-btn" data-aapprove="${esc(e.id)}">Approve</button><button class="ap-btn ghost danger" data-areject="${esc(e.id)}">Reject</button>`}</div></div>`;
   }
 
+  const FIX_LABEL = { title: 'Title', meta: 'Meta description', alt: 'Alt text' };
+  function fixesBlock(e) {
+    const d = fixSets.get(e.id);
+    if (d.status !== 'waiting_approval') return `<p class="ap-muted">Already answered.</p>`;
+    const path = (u) => { try { return new URL(u).pathname; } catch { return u; } };
+    return `<div data-fixset="${esc(e.id)}"><table class="ap-table"><tbody>${d.fixes.map(f => `<tr>
+      <td><input type="checkbox" data-fix="${esc(f.id)}"${f.include ? ' checked' : ''}></td>
+      <td><strong>${esc(FIX_LABEL[f.type] || f.type)}</strong> · ${esc(path(f.page))}<div class="ap-muted">${esc(f.problem)}${f.current ? ` — now: "${esc(f.current)}"` : ''}</div>
+        ${f.src && safeHref(f.src) ? `<img src="${esc(safeHref(f.src))}" alt="" style="max-width:160px;max-height:100px;border-radius:6px;margin:6px 0;display:block;">` : ''}
+        <input data-fixval="${esc(f.id)}" value="${esc(f.value)}" maxlength="${f.type === 'title' ? 70 : f.type === 'meta' ? 170 : 125}">
+        <div class="ap-muted">${f.auto ? 'Changed on your site when you approve' : 'Handed to you ready to paste (your platform doesn\'t allow apps to change this)'}</div></td></tr>`).join('')}</tbody></table>
+      <div class="ap-row" style="margin-top:10px;"><button class="ap-btn" data-fixapprove="${esc(e.id)}">Approve the ticked fixes</button><button class="ap-btn ghost danger" data-reject="${esc(e.id)}">Make none of them</button></div></div>`;
+  }
+
   function articleBlock(e) {
+    if (fixSets.has(e.id)) return fixesBlock(e);
     if (reviews.has(e.id)) return reviewBlock(e);
     const art = open.get(e.id); if (!art) return '';
     return `<div data-art="${esc(e.id)}">
@@ -94,7 +120,7 @@
         <label class="ap-f">Article (Markdown)</label><textarea data-k="body_markdown" rows="16">${esc(art.markdown)}</textarea>
       </div>
       <div class="ap-row" style="margin-top:10px;">
-        <button class="ap-btn" data-approve="${esc(e.id)}">Approve and publish</button>
+        <button class="ap-btn" data-approve="${esc(e.id)}">${e.action && e.action.refresh ? 'Approve and update the live post' : 'Approve and publish'}</button>
         <button class="ap-btn ghost" data-editbtn="${esc(e.id)}">Edit</button>
         <button class="ap-btn ghost danger" data-reject="${esc(e.id)}">Don't publish</button>
       </div></div>`;
@@ -134,7 +160,19 @@
     const b = ev.target.closest('button'); if (!b) return;
     const d = b.dataset;
     try {
-      if (d.review) {
+      if (d.fixes) {
+        const e = byId(d.fixes);
+        if (fixSets.has(e.id)) { fixSets.delete(e.id); return render(); }
+        b.textContent = 'Loading…';
+        fixSets.set(e.id, await call('/api/autopilot', { action: 'fixes', jobId: e.action.jobId })); render();
+      } else if (d.fixapprove) {
+        const e = byId(d.fixapprove);
+        const box = $('events').querySelector(`[data-fixset="${CSS.escape(d.fixapprove)}"]`);
+        const fixes = fixSets.get(e.id).fixes.map(f => ({ id: f.id, include: box.querySelector(`[data-fix="${CSS.escape(f.id)}"]`).checked, value: box.querySelector(`[data-fixval="${CSS.escape(f.id)}"]`).value }));
+        b.disabled = true;
+        const r = await call('/api/autopilot', { action: 'approve', jobId: e.action.jobId, edits: { fixes } });
+        $('msg').textContent = r.note; fixSets.delete(e.id); load();
+      } else if (d.review) {
         const e = byId(d.review);
         if (reviews.has(e.id)) { reviews.delete(e.id); return render(); }
         b.textContent = 'Loading…';
@@ -151,7 +189,7 @@
         const e = byId(d.preview);
         if (open.has(e.id)) { open.delete(e.id); return render(); }
         b.textContent = 'Loading…';
-        const r = await call('/api/autopilot', { action: 'article', articleId: e.action.articleId });
+        const r = await call('/api/autopilot', e.action.refresh ? { action: 'article', jobId: e.action.jobId } : { action: 'article', articleId: e.action.articleId });
         open.set(e.id, r.article); render();
       } else if (d.editbtn) {
         const box = $('events').querySelector(`[data-art="${CSS.escape(d.editbtn)}"]`);
@@ -167,9 +205,9 @@
         $('msg').textContent = r.note; open.delete(e.id); load();
       } else if (d.reject) {
         const e = byId(d.reject);
-        if (!confirm('Don\'t publish this? The topic is set aside and nothing goes on your site.')) return;
+        if (!confirm(e.action.type === 'fixes' ? 'Make none of these fixes? Your pages stay as they are.' : 'Don\'t publish this? The topic is set aside and nothing goes on your site.')) return;
         const r = await call('/api/autopilot', { action: 'reject', jobId: e.action.jobId });
-        $('msg').textContent = r.note; open.delete(e.id); load();
+        $('msg').textContent = e.action.type === 'fixes' ? 'Nothing was changed.' : r.note; open.delete(e.id); fixSets.delete(e.id); load();
       } else if (d.retry) {
         const r = await call('/api/autopilot', { action: 'retry', jobId: d.retry }); $('msg').textContent = r.note; load();
       } else if (d.dismiss) {
@@ -185,7 +223,7 @@
     } catch (e) { $('msg').textContent = e.message; b.disabled = false; }
   });
   load();
-  setInterval(() => { if (!document.hidden && !open.size && !reviews.size) load(); }, 60000);
+  setInterval(() => { if (!document.hidden && !open.size && !reviews.size && !fixSets.size) load(); }, 60000);
 })();
 </script>
 </body>

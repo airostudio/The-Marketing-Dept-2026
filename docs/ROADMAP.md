@@ -3,17 +3,31 @@
 Things that are decided but not built yet. Each says what is missing today so
 nobody assumes it works.
 
+## Clients (selling Audema)
+
+Admins set third-party keys on the Settings page as platform defaults, and each client can have its own. A client's owner can manage them at /client-settings.html.
+
+- **Not yet included:**
+  - Per-client branding (logo, colours, custom domain).
+  - Per-client billing (clients are still billed per user through the existing plans).
+  - A client owner adding or removing their own users (a platform admin does that on the Users page).
+  - Limits on how much a client can spend on the platform's keys.
+  - A few browser-side keys in `web/js/config.js` are still deployment-wide.
+
 ## Autopilot
 
 SEO Autopilot writes and publishes to WordPress, Webflow, Shopify and Wix on a schedule. Analytics Brain, CRO Lab and Social Studio run on the same engine and hand their work over for approval. It earns trust first, repairs what it can, asks for logins and approvals, and reports in What happened.
 
 - **Not yet included:**
-  - **Search Console.** Tracking how published articles rank, and refreshing ones that slip, needs Google sign-in (OAuth). Today's Search Console screen isn't wired to real data.
-  - **Technical fixes on the site.** Changing titles, meta descriptions, image alt text or schema on existing pages. Today the audits recommend these changes but don't apply them.
+  - **Search Console screens.** The weekly Search report reads real Search Console data through each business's Google sign-in. The older Search Console screens in the SEO section still use the unfinished browser sign-in and show no real data.
+  - **Site fixes gaps.** Titles, descriptions and alt text are applied on WordPress (alt text; titles and descriptions only with Rank Math), Shopify and Webflow static pages. Still handed over to paste: Yoast sites, Webflow CMS items and images, Wix, and GoDaddy. Schema markup and broken links aren't fixed yet.
   - **Featured images** on published articles.
   - **Sign-in buttons for the platforms.** Logins are pasted (application password, token or API key) rather than connected by a one-click sign-in (OAuth app). Shopify and Wix one-click sign-in need a registered public app.
-  - **Posting to social networks.** Social Studio drafts posts on a schedule and they go into the Content Calendar on approval. Publishing to LinkedIn, Facebook or X still needs each network's sign-in (OAuth), which isn't built. Scheduled posts that can't go out are reported in What happened.
-  - **Not yet on autopilot:** Nancy's illustrated week (its images are made step by step from the browser), Pat's email campaigns (sending stays behind Pat's own checks), Blade discovery runs outside area sweeps, and the Deck Maker.
+  - **Social sign-in gaps.** LinkedIn, Facebook Pages and X publish through each business's own sign-in. Still missing: images on LinkedIn and X posts, Instagram and TikTok sign-in, and LinkedIn Company Pages.
+  - **Autopilot gaps.**
+    - Nancy's first week is still made with the business on her page; the autopilot reuses that research for every week after.
+    - The Deck Maker autopilot writes the deck's slides; the PowerPoint file is made when the business opens it in Deck Maker (there's no server-side PowerPoint writer).
+    - Blade discovery outside area sweeps isn't on autopilot yet.
   - **Analytics scoped by business.** Analytics Brain's facts are gathered for the account owner's whole login, not one business profile.
   - **Wix drafts on retry.** Before a retry posts again, the duplicate check looks for an existing post. On Wix it can only find published posts, so a Wix *draft* that timed out after it was created could be saved twice.
 

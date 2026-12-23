@@ -52,6 +52,7 @@
 --   supabase-scorecards.sql
 --   supabase-blade-sweeps.sql
 --   supabase-autopilot.sql
+--   supabase-workspaces.sql
 --   supabase-tiktok-makeover.sql
 -- ═══════════════════════════════════════════════════════════════════════
 
@@ -2058,6 +2059,14 @@ CREATE TABLE IF NOT EXISTS agent_audit_runs (
   overall_summary  TEXT,
   created_at       TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- An audit runs over several short invocations (each agent's web research can
+-- take a couple of minutes), so a run is 'running' until every agent has a
+-- finding; progress holds the per-agent attempt counts and last errors.
+ALTER TABLE agent_audit_runs ADD COLUMN IF NOT EXISTS progress JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE agent_audit_runs ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ;
+ALTER TABLE agent_audit_runs DROP CONSTRAINT IF EXISTS agent_audit_runs_status_check;
+ALTER TABLE agent_audit_runs ADD CONSTRAINT agent_audit_runs_status_check CHECK (status IN ('running', 'completed', 'partial', 'failed'));
 
 CREATE TABLE IF NOT EXISTS agent_audit_findings (
   id                UUID        DEFAULT uuid_generate_v4() PRIMARY KEY,
@@ -5238,7 +5247,7 @@ CREATE TABLE IF NOT EXISTS connections (
   user_id          UUID        NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   project_id       UUID        REFERENCES projects(id) ON DELETE CASCADE,
   intel_profile_id UUID        REFERENCES intelligence_profiles(id) ON DELETE CASCADE,
-  provider         TEXT        NOT NULL CHECK (provider IN ('wordpress', 'webflow', 'shopify', 'wix', 'godaddy', 'gsc')),
+  provider         TEXT        NOT NULL CHECK (provider IN ('wordpress', 'webflow', 'shopify', 'wix', 'godaddy', 'gsc', 'linkedin', 'facebook', 'x')),
   label            TEXT        NOT NULL DEFAULT '',
   site_url         TEXT,
   config           JSONB       NOT NULL DEFAULT '{}',   -- non-secret: blog id, collection id, field map…
@@ -5251,6 +5260,10 @@ CREATE TABLE IF NOT EXISTS connections (
   updated_at       TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_connections_user ON connections (user_id, provider);
+-- Sign-in connections (LinkedIn, Facebook Pages, X) were added after the first release.
+ALTER TABLE connections DROP CONSTRAINT IF EXISTS connections_provider_check;
+ALTER TABLE connections ADD CONSTRAINT connections_provider_check
+  CHECK (provider IN ('wordpress', 'webflow', 'shopify', 'wix', 'godaddy', 'gsc', 'linkedin', 'facebook', 'x'));
 
 CREATE TABLE IF NOT EXISTS autopilots (
   id               UUID        DEFAULT uuid_generate_v4() PRIMARY KEY,
@@ -5344,6 +5357,97 @@ ALTER TABLE seo_articles ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ;
 ALTER TABLE seo_articles ADD COLUMN IF NOT EXISTS connection_id UUID REFERENCES connections(id) ON DELETE SET NULL;
 ALTER TABLE seo_articles DROP CONSTRAINT IF EXISTS seo_articles_status_check;
 ALTER TABLE seo_articles ADD CONSTRAINT seo_articles_status_check CHECK (status IN ('draft', 'downloaded', 'published_elsewhere', 'published'));
+-- The post's id on the website, so a later refresh or fix updates it instead of posting a twin.
+ALTER TABLE seo_articles ADD COLUMN IF NOT EXISTS remote_id TEXT;
+ALTER TABLE seo_articles ADD COLUMN IF NOT EXISTS refreshed_at TIMESTAMPTZ;
+-- Topics found in the business's own Search Console data (searches it nearly ranks for).
+ALTER TABLE seo_topics DROP CONSTRAINT IF EXISTS seo_topics_data_source_check;
+ALTER TABLE seo_topics ADD CONSTRAINT seo_topics_data_source_check CHECK (data_source IN ('real', 'estimate', 'search_console'));
+
+-- What Search Console said each time it was read, per page, so movement can be shown and acted on.
+CREATE TABLE IF NOT EXISTS search_snapshots (
+  id               UUID        DEFAULT uuid_generate_v4() PRIMARY KEY,
+  user_id          UUID        NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  project_id       UUID        REFERENCES projects(id) ON DELETE CASCADE,
+  intel_profile_id UUID        REFERENCES intelligence_profiles(id) ON DELETE CASCADE,
+  connection_id    UUID        REFERENCES connections(id) ON DELETE SET NULL,
+  property         TEXT        NOT NULL,
+  period_start     DATE        NOT NULL,
+  period_end       DATE        NOT NULL,
+  totals           JSONB       NOT NULL DEFAULT '{}',   -- { clicks, impressions, ctr, position }
+  pages            JSONB       NOT NULL DEFAULT '[]',   -- [{ page, clicks, impressions, ctr, position }]
+  queries          JSONB       NOT NULL DEFAULT '[]',   -- top queries, same shape with `query`
+  created_at       TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_search_snapshots_scope ON search_snapshots (intel_profile_id, created_at DESC);
+ALTER TABLE search_snapshots ENABLE ROW LEVEL SECURITY;
+
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- SOURCE: supabase-workspaces.sql
+-- ═══════════════════════════════════════════════════════════════════════
+
+-- Audema client workspaces and admin-editable settings.
+-- Run this in: Supabase Dashboard → SQL Editor → New query → Run
+-- Requires: profiles (supabase-install-all.sql), supabase-autopilot.sql.
+--
+--   workspaces    a client you sell Audema to (an agency or a business).
+--                 Users belong to at most one; its owner manages its settings.
+--   app_settings  the third-party keys and options the agents use (Anthropic,
+--                 Resend, the LinkedIn/Facebook/X/Google sign-in apps…).
+--                 scope 'platform' = your defaults for everyone;
+--                 scope 'workspace' = one client's own, used instead of yours.
+--                 Values are encrypted by the app (CONNECTIONS_ENCRYPTION_KEY)
+--                 before they reach this table, and no browser can read it.
+--
+-- Precedence when an agent needs a key: the client's own → the platform
+-- setting → the Vercel environment variable.
+
+CREATE TABLE IF NOT EXISTS workspaces (
+  id          UUID        DEFAULT uuid_generate_v4() PRIMARY KEY,
+  name        TEXT        NOT NULL,
+  owner_id    UUID        REFERENCES auth.users(id) ON DELETE SET NULL,
+  notes       TEXT,
+  created_at  TIMESTAMPTZ DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ DEFAULT NOW()
+);
+
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS workspace_id UUID REFERENCES workspaces(id) ON DELETE SET NULL;
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS workspace_role TEXT DEFAULT 'member';
+ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_workspace_role_check;
+ALTER TABLE profiles ADD CONSTRAINT profiles_workspace_role_check CHECK (workspace_role IN ('owner', 'member'));
+CREATE INDEX IF NOT EXISTS idx_profiles_workspace ON profiles (workspace_id);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  id            UUID        DEFAULT uuid_generate_v4() PRIMARY KEY,
+  scope         TEXT        NOT NULL CHECK (scope IN ('platform', 'workspace')),
+  workspace_id  UUID        REFERENCES workspaces(id) ON DELETE CASCADE,
+  key           TEXT        NOT NULL,
+  value_enc     TEXT        NOT NULL,             -- encrypted by the app
+  hint          TEXT,                             -- e.g. "…a1b2" so an admin can tell which key is set
+  updated_by    UUID        REFERENCES auth.users(id) ON DELETE SET NULL,
+  updated_at    TIMESTAMPTZ DEFAULT NOW(),
+  CHECK ((scope = 'platform' AND workspace_id IS NULL) OR (scope = 'workspace' AND workspace_id IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_app_settings_platform ON app_settings (key) WHERE scope = 'platform';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_app_settings_workspace ON app_settings (workspace_id, key) WHERE scope = 'workspace';
+
+CREATE OR REPLACE FUNCTION touch_workspace_tables()
+RETURNS TRIGGER AS $$
+BEGIN
+  NEW.updated_at = NOW();
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_workspaces_touch ON workspaces;
+CREATE TRIGGER trg_workspaces_touch BEFORE UPDATE ON workspaces FOR EACH ROW EXECUTE FUNCTION touch_workspace_tables();
+DROP TRIGGER IF EXISTS trg_app_settings_touch ON app_settings;
+CREATE TRIGGER trg_app_settings_touch BEFORE UPDATE ON app_settings FOR EACH ROW EXECUTE FUNCTION touch_workspace_tables();
+
+-- Row-level security on, with no policies: only the API (service role) reads
+-- or writes these. A browser must never see a setting's value.
+ALTER TABLE workspaces   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_settings ENABLE ROW LEVEL SECURITY;
 
 
 -- ═══════════════════════════════════════════════════════════════════════

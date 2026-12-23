@@ -72,6 +72,7 @@ SOURCES = [
     'supabase-scorecards.sql',
     'supabase-blade-sweeps.sql',
     'supabase-autopilot.sql',
+    'supabase-workspaces.sql',
     'supabase-tiktok-makeover.sql',
 ]
 
