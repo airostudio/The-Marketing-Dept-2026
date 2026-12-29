@@ -50,6 +50,14 @@ mockModule('api/_lib/supabase-rest.js', {
     const [tablePath, qs = ''] = p.split('?');
     const table = tablePath.slice(1);
     if (failTable === table) return { ok: false, status: 500, data: null };
+    if (table === 'rpc/bump_scorecard_stat') {
+      const list = db.scorecard_stats || (db.scorecard_stats = []);
+      const day = new Date().toISOString().slice(0, 10);
+      let x = list.find(s => s.scorecard_id === body.card && s.day === day && s.source === body.src);
+      if (!x) list.push(x = { scorecard_id: body.card, day, source: body.src, views: 0, starts: 0 });
+      x.views += body.what === 'view' ? 1 : 0; x.starts += body.what === 'start' ? 1 : 0;
+      return { ok: true, status: 204, data: null };
+    }
     const rows = db[table] || (db[table] = []);
     if (method === 'GET') return { ok: true, status: 200, data: clone(filterRows(rows, qs)) };
     if (method === 'POST') {
@@ -200,6 +208,33 @@ const DEF = {
   await call(own, OWNER, { action: 'close', id: card.id });
   check('a closed scorecard says so and takes no more answers', (await call(pub, null, null, { method: 'GET', query: { slug: card.slug } })).body.status === 'closed' && (await submit({ email: 'late@example.com' })).statusCode === 404);
   await call(own, OWNER, { action: 'reopen', id: card.id });
+
+  console.log('\n──── visits ────');
+  resetForTests();
+  db.scorecard_stats = [];
+  const view = (slug, src) => call(pub, null, null, { method: 'GET', query: { slug, src } });
+  const start = (slug, src, token) => call(pub, null, { slug, event: 'start', src, startToken: token || sc.signStart(slug) });
+  await view(card.slug, 'tiktok'); await view(card.slug, 'tiktok'); await view(card.slug); await view(card.slug, 'carrier-pigeon');
+  const views = (src) => db.scorecard_stats.find(x => x.source === src)?.views;
+  check('each load of a live page is counted by channel', views('tiktok') === 2 && views('direct') === 1 && views('other') === 1);
+  check('pressing start straight away is counted', (await start(card.slug, 'tiktok')).body.ok && db.scorecard_stats.find(x => x.source === 'tiktok').starts === 1);
+  check('a start without a real token is not counted', (await start(card.slug, 'tiktok', 'nonsense')).statusCode === 400 && db.scorecard_stats.find(x => x.source === 'tiktok').starts === 1);
+  check('a start stores no response or contact', db.scorecard_responses.every(x => x.email));
+  const before = db.scorecard_stats.length;
+  await view(broken.body.scorecard.slug, 'x');
+  check('a draft is not counted', db.scorecard_stats.length === before);
+  failTable = 'rpc/bump_scorecard_stat';
+  check('the page still loads if counting fails', (await view(card.slug)).body.status === 'live');
+  failTable = null;
+  const traffic = (await call(own, OWNER, { action: 'results', id: card.id })).body.traffic;
+  check('results show views, starts and finishes', traffic.views === 4 && traffic.starts === 1 && traffic.finished > 0 && traffic.sources.tiktok.views === 2);
+  const tr = sc.summarizeTraffic([{ day: '2026-10-02', source: 'email', views: 5, starts: 3 }], [
+    { source: 'email', created_at: '2026-10-02T09:00:00Z' }, { source: 'email', created_at: '2026-10-01T09:00:00Z' }]);
+  check('answers from before counting began are left out of the rate', tr.finished === 1 && tr.sources.email.finished === 1 && tr.since === '2026-10-02');
+  failTable = 'scorecard_stats';
+  const noStats = await call(own, OWNER, { action: 'results', id: card.id });
+  check('results still show without the visits table', noStats.body.ok && noStats.body.traffic === null);
+  failTable = null;
 
   console.log('\n──── waitlists ────');
   const W = { kind: 'waitlist', title: 'Idea A', businessName: 'Webese', group: 'ideas', intro: { headline: 'Websites in 7 days' }, questions: [{ id: 'pay', prompt: 'What would you pay?', type: 'single', options: [{ id: 'low', label: 'Under 500' }, { id: 'high', label: '500+' }] }] };

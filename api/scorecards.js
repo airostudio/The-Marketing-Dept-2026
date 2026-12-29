@@ -86,6 +86,18 @@ module.exports = withFailureReporting('api/scorecards', async function handler(r
     return { row };
   }
 
+  /** Visit counts, or null if they cannot be read (results still show). */
+  async function readStats(cardId) {
+    const out = [];
+    for (let page = 0; page < 10; page++) {
+      const r = await sb('GET', `/scorecard_stats?scorecard_id=eq.${cardId}&select=day,source,views,starts&order=day.desc&limit=1000&offset=${page * 1000}`);
+      if (!r.ok) return null;
+      out.push(...(r.data || []));
+      if ((r.data || []).length < 1000) break;
+    }
+    return out;
+  }
+
   async function readResponses(cardId) {
     const r = await sb('GET', `/scorecard_responses?scorecard_id=eq.${cardId}&select=email,first_name,answers,percent,band_key,source,campaign,consented,position,created_at&order=created_at.desc&limit=${MAX_RESPONSES_READ}`);
     return r.ok ? (r.data || []) : null;
@@ -239,8 +251,10 @@ module.exports = withFailureReporting('api/scorecards', async function handler(r
       const rows = await readResponses(row.id);
       if (!rows) return res.status(500).json({ error: 'Could not read the responses.' });
       const { def } = sc.normalize(row.definition);
+      const stats = await readStats(row.id);
       return res.json({
         ok: true, scorecard: summary(row), totals: sc.summarize(def, rows), capped: rows.length >= MAX_RESPONSES_READ,
+        traffic: stats && sc.summarizeTraffic(stats, rows),
         recent: rows.slice(0, 50).map(r => ({ email: r.email, firstName: r.first_name, percent: r.percent, band: r.band_key, source: r.source, campaign: r.campaign, consented: r.consented, position: r.position, at: r.created_at })),
       });
     }

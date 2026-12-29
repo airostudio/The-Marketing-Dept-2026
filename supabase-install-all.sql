@@ -5079,6 +5079,30 @@ DROP POLICY IF EXISTS "scorecard_responses_owner_read" ON scorecard_responses;
 CREATE POLICY "scorecard_responses_owner_read" ON scorecard_responses
   FOR SELECT USING (auth.uid() = user_id);
 
+-- ── Visits ──────────────────────────────────────────────────────────────────
+-- How often a live page was opened and how often someone pressed start, per
+-- day and channel. No visitor is identified. No policies: server only.
+CREATE TABLE IF NOT EXISTS scorecard_stats (
+  scorecard_id  UUID     NOT NULL REFERENCES scorecards(id) ON DELETE CASCADE,
+  day           DATE     NOT NULL DEFAULT (NOW() AT TIME ZONE 'utc')::date,
+  source        TEXT     NOT NULL DEFAULT 'direct',
+  views         INTEGER  NOT NULL DEFAULT 0,
+  starts        INTEGER  NOT NULL DEFAULT 0,
+  PRIMARY KEY (scorecard_id, day, source)
+);
+ALTER TABLE scorecard_stats ENABLE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION bump_scorecard_stat(card UUID, src TEXT, what TEXT)
+RETURNS void LANGUAGE sql SET search_path = public AS $$
+  INSERT INTO scorecard_stats (scorecard_id, source, views, starts)
+  VALUES (card, COALESCE(NULLIF(src, ''), 'direct'), (what = 'view')::int, (what = 'start')::int)
+  ON CONFLICT (scorecard_id, day, source)
+  DO UPDATE SET views  = scorecard_stats.views  + EXCLUDED.views,
+                starts = scorecard_stats.starts + EXCLUDED.starts;
+$$;
+REVOKE EXECUTE ON FUNCTION bump_scorecard_stat(UUID, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT  EXECUTE ON FUNCTION bump_scorecard_stat(UUID, TEXT, TEXT) TO service_role;
+
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- SOURCE: supabase-blade-sweeps.sql

@@ -3,10 +3,11 @@
  * page at /s/<slug> loads its questions from here and submits answers here.
  * No login: this is what a business's visitors use.
  *
- * GET  ?slug=<slug>
+ * GET  ?slug=<slug>&src=<channel>
  *   → a live scorecard's public definition plus a signed start token;
  *     { status: 'closed' } for a closed one; 404 for anything else (a draft is
- *     not public).
+ *     not public). Each load of a live page is counted.
+ * POST { slug, event: 'start', startToken, src }  counts a visitor who began.
  * POST { slug, answers, email, firstName?, consent, startToken, src?, c?, website }
  *   Scores the answers on the server (api/_lib/scorecard.js), stores the
  *   response, and — only if the visitor ticked the consent box — adds or
@@ -49,7 +50,7 @@ function consentLabel(def) {
   if (def.consentLabel) return def.consentLabel;
   return def.kind === 'waitlist'
     ? `Email me when ${def.businessName} launches, and with occasional updates. I can unsubscribe any time.`
-    : `Email me my results and helpful follow-ups from ${def.businessName}. I can unsubscribe any time.`;
+    : `Email me helpful follow-ups from ${def.businessName}. I can unsubscribe any time.`;
 }
 
 /** Only what a visitor needs to see — never owner ids, groups or segments. */
@@ -83,13 +84,29 @@ module.exports = withFailureReporting('api/scorecard-public', async function han
     return r.ok && r.data && r.data[0];
   };
 
+  // Visit counts are for the owner's funnel; failing to count never fails the page.
+  const count = async (row, src, what) => {
+    try { await sb('POST', '/rpc/bump_scorecard_stat', { card: row.id, src: sc.cleanSource(src) || 'direct', what }); } catch { /* not counted */ }
+  };
+
   if (req.method === 'GET') {
     if (rateLimited(req, res, { name: 'scorecard-view', max: 60, windowMs: 60 * 1000 })) return;
     const row = await load();
     if (row) await settings.attachUser(row.user_id);   // the scorecard owner's client keys
     if (!row || row.status === 'draft') return res.status(404).json({ error: 'Not found.' });
     if (row.status === 'closed') return res.json({ status: 'closed', title: row.definition?.title || row.title, businessName: row.definition?.businessName || '' });
+    await count(row, (req.query || {}).src, 'view');
     return res.json({ status: 'live', scorecard: publicView(row), startToken: sc.signStart(slug) });
+  }
+
+  // ── someone pressed start ───────────────────────────────────────────────
+  if ((req.body || {}).event === 'start') {
+    if (rateLimited(req, res, { name: 'scorecard-start', max: 20, windowMs: 60 * 1000 })) return;
+    // The token shows the page was really loaded; pressing start quickly is fine.
+    if (sc.checkStart(slug, req.body.startToken, Date.now(), 0)) return res.status(400).json({ error: 'Not counted.' });
+    const row = await load();
+    if (row && row.status === 'live') await count(row, req.body.src, 'start');
+    return res.json({ ok: true });
   }
 
   // ── a submission ────────────────────────────────────────────────────────
