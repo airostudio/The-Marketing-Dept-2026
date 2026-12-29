@@ -76,6 +76,8 @@ const path = require('path');
 
   check('real H1s present -> "Missing H1" only on the genuinely broken page',
     !result.issues.some(i => i.title === 'Missing H1 heading' && !i.url.includes('genuinely-broken')));
+  check('a site refusing the checker is not reported as a broken link',
+    !result.issues.some(i => /^Broken link \((400|401|403|405|429)\)/.test(i.title)));
   check('every finding carries evidence',
     result.issues.every(i => i.evidence));
   check('LOW issue on every page is NOT escalated to HIGH by the site-wide rollup',

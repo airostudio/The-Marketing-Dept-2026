@@ -13,6 +13,13 @@
 const fs = require('fs');
 const path = require('path');
 const REPO = path.resolve(__dirname, '..', '..');
+/* The endpoints read the real clock; start it just before the first scheduled run below, so this test does not expire. */
+const RealDate = Date;
+const SHIFT = RealDate.parse('2026-11-23T00:00:00Z') - RealDate.now();
+global.Date = class extends RealDate {
+  constructor(...a) { if (a.length) super(...a); else super(RealDate.now() + SHIFT); }
+  static now() { return RealDate.now() + SHIFT; }
+};
 let failures = 0;
 function check(label, ok) { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${label}`); if (!ok) failures++; }
 function mockModule(rel, exp) { const p = require.resolve(path.join(REPO, rel)); require.cache[p] = { id: p, filename: p, loaded: true, exports: exp }; }
