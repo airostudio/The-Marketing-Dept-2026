@@ -402,7 +402,20 @@
             }
             const pct = (n, of) => of ? Math.round((n / of) * 100) : 0;
             const bars = (items, of) => items.map(([label, n]) => `<div style="margin-bottom:8px;"><div class="row" style="justify-content:space-between;"><span>${esc(label)}</span><span class="muted">${esc(n)} · ${esc(pct(n, of))}%</span></div><div class="bar"><div style="width:${pct(n, of)}%"></div></div></div>`).join('');
-            $('resBody').innerHTML = `
+            const v = d.traffic;
+            const rate = (n, of) => of ? ` <span class="muted">${esc(pct(n, of))}%</span>` : '';
+            const visits = !v ? '' : !v.since ? '<p class="muted">No visits counted yet.</p>' : `
+                <h2>Visits</h2>
+                <div class="kpis">
+                    <div class="kpi"><span class="muted">Page views</span><b>${esc(v.views)}</b></div>
+                    <div class="kpi"><span class="muted">Started</span><b>${esc(v.starts)}${rate(v.starts, v.views)}</b></div>
+                    <div class="kpi"><span class="muted">Finished</span><b>${esc(v.finished)}${rate(v.finished, v.starts)}</b></div>
+                </div>
+                <table><thead><tr><th>From</th><th>Views</th><th>Started</th><th>Finished</th></tr></thead><tbody>
+                ${Object.entries(v.sources).sort((a, b) => b[1].views - a[1].views).map(([name, x]) => `<tr><td>${esc(name)}</td><td>${esc(x.views)}</td><td>${esc(x.starts)}</td><td>${esc(x.finished)}</td></tr>`).join('')}
+                </tbody></table>
+                <p class="muted">Counted since ${esc(v.since)}. Every page load counts, including your own previews.</p>`;
+            $('resBody').innerHTML = `${visits}
                 <div class="kpis">
                     <div class="kpi"><span class="muted">Responses</span><b>${esc(t.responses)}</b></div>
                     <div class="kpi"><span class="muted">People</span><b>${esc(t.people)}</b></div>

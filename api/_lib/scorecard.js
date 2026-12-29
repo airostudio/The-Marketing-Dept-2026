@@ -238,6 +238,27 @@ function summarize(def, rows) {
   return out;
 }
 
+/**
+ * Visits against finishes, overall and per channel. Only responses from the
+ * first counted day on are compared, so older ones do not inflate the rate.
+ * @param {Array<{day, source, views, starts}>} stats
+ * @param {Array<{source, created_at}>} rows
+ */
+function summarizeTraffic(stats, rows) {
+  const out = { since: null, views: 0, starts: 0, finished: 0, sources: {} };
+  const at = (s) => out.sources[s] || (out.sources[s] = { views: 0, starts: 0, finished: 0 });
+  for (const x of stats) {
+    if (!out.since || x.day < out.since) out.since = x.day;
+    const s = at(x.source || 'direct');
+    s.views += x.views; s.starts += x.starts; out.views += x.views; out.starts += x.starts;
+  }
+  for (const r of rows) {
+    if (!out.since || String(r.created_at).slice(0, 10) < out.since) continue;
+    at(r.source || 'direct').finished++; out.finished++;
+  }
+  return out;
+}
+
 /* ── a signed start token: proves the page was loaded a little while before submitting ── */
 function secret() { return process.env.SCORECARD_SECRET || process.env.UNSUBSCRIBE_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || ''; }
 function signStart(slug, at = Date.now()) {
@@ -247,14 +268,14 @@ function signStart(slug, at = Date.now()) {
 const MIN_FILL_MS = 3000;
 const MAX_TOKEN_AGE_MS = 24 * 60 * 60 * 1000;
 /** '' when fine, otherwise why the submission is refused. */
-function checkStart(slug, token, now = Date.now()) {
+function checkStart(slug, token, now = Date.now(), minMs = MIN_FILL_MS) {
   if (!secret()) return 'Submissions are not configured on this server.';
   const [atStr, mac] = String(token || '').split('.');
   const at = Number(atStr);
   if (!at || !mac) return 'Please reload the page and try again.';
   const want = crypto.createHmac('sha256', secret()).update(`${slug}.${at}`).digest('base64url').slice(0, 32);
   if (want.length !== mac.length || !crypto.timingSafeEqual(Buffer.from(want), Buffer.from(mac))) return 'Please reload the page and try again.';
-  if (now - at < MIN_FILL_MS) return 'That was quicker than a person can answer. Please try again.';
+  if (now - at < minMs) return 'That was quicker than a person can answer. Please try again.';
   if (now - at > MAX_TOKEN_AGE_MS) return 'This page has been open a long time. Please reload it and try again.';
   return '';
 }
@@ -262,6 +283,6 @@ function checkStart(slug, token, now = Date.now()) {
 const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
 module.exports = {
-  normalize, scoreAnswers, scoredMax, tagsFor, summarize, slugify, tagPart, cleanSource,
+  normalize, scoreAnswers, scoredMax, tagsFor, summarize, summarizeTraffic, slugify, tagPart, cleanSource,
   signStart, checkStart, SLUG_RE, EMAIL_RE, KINDS, TYPES, SOURCES, MAX_QUESTIONS, MAX_TEXT_ANSWER, MIN_FILL_MS,
 };

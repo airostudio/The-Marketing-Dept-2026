@@ -102,8 +102,17 @@
       i.subheading ? el('p', { class: 'sub', text: i.subheading }) : null,
       (i.bullets && i.bullets.length) ? el('ul', { class: 'bullets' }, i.bullets.map(function (b) { return el('li', { text: b }); })) : null,
       el('p', { class: 'sub', text: s.questions.length + ' quick question' + (s.questions.length === 1 ? '' : 's') + (s.kind === 'waitlist' ? '.' : ', then your personal result.') }),
-      el('button', { class: 'btn', text: i.ctaLabel || 'Start', onclick: function () { state.i = 0; question(); } }),
+      el('button', { class: 'btn', text: i.ctaLabel || 'Start', onclick: function () { countStart(); state.i = 0; question(); } }),
     ]);
+  }
+
+  function countStart() {
+    if (state.started) return;
+    state.started = true;
+    fetch('/api/scorecard-public', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+      body: JSON.stringify({ slug: slug, event: 'start', startToken: state.token, src: params.get('src') || '' }),
+    }).catch(function () {});
   }
 
   function answered(q) {
@@ -198,8 +207,8 @@
     });
     show([
       el('div', { class: 'progress' }, [el('div', { style: 'width:' + Math.round((s.questions.length / (s.questions.length + 1)) * 100) + '%' })]),
-      el('h2', { text: s.kind === 'waitlist' ? 'Where should we reach you?' : 'Where should we send your result?' }),
-      el('p', { class: 'help', text: s.kind === 'waitlist' ? 'Your answers help ' + s.businessName + ' build the right thing.' : 'Your result shows on the next screen.' }),
+      el('h2', { text: s.kind === 'waitlist' ? 'Where should we reach you?' : 'One last step' }),
+      el('p', { class: 'help', text: s.kind === 'waitlist' ? 'Your answers help ' + s.businessName + ' build the right thing.' : 'Enter your email and your result shows on the next screen.' }),
       el('label', { class: 'field', text: 'First name (optional)' }), name,
       el('label', { class: 'field', text: 'Email' }), email,
       el('div', { class: 'hp', 'aria-hidden': 'true' }, [hp]),
@@ -251,7 +260,7 @@
   }
 
   if (!/^[a-z0-9-]{3,60}$/.test(slug)) { plain('This page could not be found.'); return; }
-  fetch('/api/scorecard-public?slug=' + encodeURIComponent(slug)).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); }).then(function (x) {
+  fetch('/api/scorecard-public?slug=' + encodeURIComponent(slug) + '&src=' + encodeURIComponent(params.get('src') || '')).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); }).then(function (x) {
     if (!x.ok) { plain('This page could not be found.'); return; }
     if (x.d.status === 'closed') { show([el('h1', { text: x.d.title || 'Closed' }), el('p', { class: 'sub', text: 'This is no longer taking answers. Thank you for your interest' + (x.d.businessName ? ' in ' + x.d.businessName : '') + '.' })]); return; }
     state.sc = x.d.scorecard; state.token = x.d.startToken;
