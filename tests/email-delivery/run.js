@@ -466,6 +466,17 @@ async function call(handler, body, opts) {
     r.body.results.some(x => x.to === 'no-code@x.test' && x.success === false && /referralCode/.test(x.error)) &&
     !resendCalls.some(c => c.to[0] === 'no-code@x.test'));
 
+  const { postToResend, MAX_TRIES } = require(path.join(REPO, 'api/_lib/resend-post.js'));
+  const waits = [];
+  const replies = (statuses) => { let n = 0; return { calls: () => n, fetchImpl: async () => ({ status: statuses[Math.min(n++, statuses.length - 1)], ok: statuses[Math.min(n - 1, statuses.length - 1)] === 200, headers: { get: () => null } }) }; };
+  const sleep = async (ms) => { waits.push(ms); };
+  let fake = replies([429, 429, 200]);
+  check('a rate-limited email is tried again until it goes', (await postToResend('k', {}, { fetchImpl: fake.fetchImpl, sleep })).ok && fake.calls() === 3 && waits.length === 2);
+  fake = replies([429]);
+  check('...but not forever', (await postToResend('k', {}, { fetchImpl: fake.fetchImpl, sleep })).status === 429 && fake.calls() === MAX_TRIES);
+  fake = replies([422]);
+  check('other refusals are not retried', (await postToResend('k', {}, { fetchImpl: fake.fetchImpl, sleep })).status === 422 && fake.calls() === 1);
+
   console.log('\n' + (fail.length === 0
     ? 'ALL ASSERTIONS PASSED'
     : `${fail.length} FAILED: ${fail.join(' | ')}`));

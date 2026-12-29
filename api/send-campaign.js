@@ -54,6 +54,7 @@ const { applyMergeFields, resolveFieldAliases } = require('./_lib/merge-fields.j
 const { authenticateSender, filterSuppressed, claimQuota, releaseQuota } =
   require('./_lib/send-guard.js');
 
+const { postToResend } = require('./_lib/resend-post.js');
 const MAX_BATCH_SIZE     = 25;
 const RATE_LIMIT_WINDOW  = 60 * 1000; // 1 minute
 const RATE_LIMIT_MAX     = 3;         // campaign sends are heavier than single sends
@@ -277,15 +278,7 @@ async function core(req, res, { userId, profile }) {
     };
 
     try {
-      const upstream = await fetch('https://api.resend.com/emails', {
-        method:  'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Type':  'application/json',
-        },
-        body:   JSON.stringify(payload),
-        signal: AbortSignal.timeout(15000),
-      });
+      const upstream = await postToResend(apiKey, payload);
 
       const data = await upstream.json().catch(() => ({}));
 

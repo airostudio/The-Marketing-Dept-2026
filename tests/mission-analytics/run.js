@@ -19,6 +19,13 @@ const STRANGER = '44444444-4444-4444-4444-444444444444';
 const PROFILE = '55555555-5555-5555-5555-555555555555';
 const PROJECT = '66666666-6666-6666-6666-666666666666';
 const NOW = Date.parse('2026-10-08T12:00:00Z');
+/* The endpoints read the real clock; start it at NOW, so this test does not expire. */
+const RealDate = Date;
+const SHIFT = RealDate.parse('2026-10-08T12:00:00Z') - RealDate.now();
+global.Date = class extends RealDate {
+  constructor(...a) { if (a.length) super(...a); else super(RealDate.now() + SHIFT); }
+  static now() { return RealDate.now() + SHIFT; }
+};
 const dAgo = (n) => new Date(NOW - n * 86400000).toISOString();
 
 const db = {

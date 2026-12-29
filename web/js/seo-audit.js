@@ -443,7 +443,23 @@
 
             try {
                 const status = await checkLinkStatus(linkUrl);
-                if (status >= 400) {
+                // Only "not found", "gone" and server errors show a link is broken.
+                // Other refusals (401, 403, 429…) are often a site blocking
+                // automated checks while working for people, so say so.
+                const isBroken = status === 404 || status === 410 || (status >= 500 && status < 600);
+                if (status >= 400 && !isBroken) {
+                    const sources = linkMap.get(linkUrl);
+                    addIssue({
+                        severity: SEVERITY.LOW,
+                        category: CATEGORY.LINKS,
+                        title: `Link could not be checked (${status})`,
+                        description: `${truncateUrl(linkUrl, 60)} refused the automated check with HTTP ${status}. It may work for visitors.`,
+                        url: sources[0],
+                        recommendation: 'Open the link in a browser. Change it only if it fails there.',
+                        evidence: `HTTP ${status} from ${linkUrl}\nLinked from:\n${sources.slice(0, 3).map(u => '  • ' + u).join('\n')}`
+                    });
+                }
+                if (isBroken) {
                     const sources = linkMap.get(linkUrl);
                     AuditState.brokenLinks.push({
                         url: linkUrl,
@@ -459,7 +475,8 @@
                         url: sources[0],
                         recommendation: status === 404 ?
                             'Remove the broken link or update it to point to a valid URL.' :
-                            'Check if the destination server is working properly.'
+                            'Check if the destination server is working properly.',
+                        evidence: `HTTP ${status} from ${linkUrl}\nLinked from:\n${sources.slice(0, 3).map(u => '  • ' + u).join('\n')}`
                     });
                 }
             } catch (e) {

@@ -42,6 +42,7 @@ const { buildMergeFields, copyIssues } = require('./_lib/flow-merge.js');
 const { filterSuppressed } = require('./_lib/send-guard.js');
 const notify = require('./_lib/autopilot/notify.js');
 const settings = require('./_lib/settings.js');
+const { postToResend } = require('./_lib/resend-post.js');
 
 const MAX_SENDS_PER_RUN = 200;
 const SUPPRESSED = ['unsubscribed', 'bounced', 'complained'];
@@ -263,28 +264,23 @@ module.exports = withFailureReporting('api/cron-email-flows', async function han
     });
 
     try {
-      const upstream = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          from: `${fromName} <${fromEmail}>`,
-          to: [email],
-          subject: personalSubject,
-          html: footer.html,
-          reply_to: process.env.COMPLIANCE_REPLY_TO || fromEmail,
-          // Tagged like every other send so the webhook can attribute the
-          // engagement events back to this flow and step.
-          tags: [
-            { name: 'campaign_id', value: `flow_${enrolment.flow_id}`.slice(0, 60) },
-            { name: 'flow_step', value: String(step.step_order) },
-            ...(contact.id ? [{ name: 'contact_id', value: String(contact.id) }] : []),
-          ],
-          ...(unsubUrl ? { headers: {
-            'List-Unsubscribe': `<${unsubUrl}>, <mailto:${fromEmail}?subject=unsubscribe>`,
-            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-          } } : {}),
-        }),
-        signal: AbortSignal.timeout(15000),
+      const upstream = await postToResend(apiKey, {
+        from: `${fromName} <${fromEmail}>`,
+        to: [email],
+        subject: personalSubject,
+        html: footer.html,
+        reply_to: process.env.COMPLIANCE_REPLY_TO || fromEmail,
+        // Tagged like every other send so the webhook can attribute the
+        // engagement events back to this flow and step.
+        tags: [
+          { name: 'campaign_id', value: `flow_${enrolment.flow_id}`.slice(0, 60) },
+          { name: 'flow_step', value: String(step.step_order) },
+          ...(contact.id ? [{ name: 'contact_id', value: String(contact.id) }] : []),
+        ],
+        ...(unsubUrl ? { headers: {
+          'List-Unsubscribe': `<${unsubUrl}>, <mailto:${fromEmail}?subject=unsubscribe>`,
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        } } : {}),
       });
 
       if (upstream.ok) {
